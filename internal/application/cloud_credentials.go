@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-
-	"github.com/jairoprogramador/vex/internal/domain/project/aggregates"
 )
 
-// ErrPortalCredentialsUnavailable: el proyecto pide las credenciales del portal y este vex no sabe obtenerlas.
-var ErrPortalCredentialsUnavailable = errors.New(
-	`cloud.credentials es "portal", pero esta compilación de vex no puede obtener credenciales del portal`)
+// ErrCloudCredentialsUnavailable: el pipeline pide credenciales de nube y este vex no sabe obtenerlas.
+var ErrCloudCredentialsUnavailable = errors.New(
+	`el pipeline pide credenciales de nube, pero esta compilación de vex no puede obtenerlas`)
 
 // CloudCredentials obtiene la identidad de nube con la que corre un intento.
 // La sesión debe cerrarse al terminar: detiene la renovación y borra el token del disco.
@@ -130,15 +128,16 @@ func (emptySession) Env() map[string]string { return nil }
 func (emptySession) Mounts() []Mount        { return nil }
 func (emptySession) Close() error           { return nil }
 
-// selectCredentials elige la fuente de credenciales según el proyecto. portal es nil si no se inyectó ninguna.
-func selectCredentials(project *aggregates.Project, portal CloudCredentials) (CloudCredentials, error) {
+// selectCredentials elige la fuente de credenciales según lo que pide el pipeline. cloud es la que da vex (con
+// su sesión o con la de la nube); nil si no se inyectó ninguna.
+func selectCredentials(wantsCloud bool, cloud CloudCredentials) (CloudCredentials, error) {
 	switch {
-	case !project.Cloud().IsPortal():
+	case !wantsCloud:
 		return envCredentials{}, nil
-	case portal == nil:
-		return nil, ErrPortalCredentialsUnavailable
+	case cloud == nil:
+		return nil, ErrCloudCredentialsUnavailable
 	default:
-		return portal, nil
+		return cloud, nil
 	}
 }
 

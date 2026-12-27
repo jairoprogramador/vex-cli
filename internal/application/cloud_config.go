@@ -9,17 +9,16 @@ import (
 	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 )
 
-// ErrCloudConfig indica que vexconfig.yaml mezcla las credenciales del portal con variables reservadas.
+// ErrCloudConfig indica que vexconfig.yaml define variables que vex reserva para las credenciales de nube.
 var ErrCloudConfig = errors.New("configuración de nube inválida")
 
-// ValidateCloudConfig impide que runtime.run.envs pise las variables que entrega el portal. reserved son los
-// prefijos que el usuario no puede definir cuando cloud.credentials es "portal".
+// ValidateCloudConfig impide que runtime.run.envs pise las variables que vex entrega cuando el pipeline pide
+// credenciales de nube. reserved son los prefijos que el usuario no puede definir entonces.
 func ValidateCloudConfig(project *aggregates.Project, reserved []string) error {
-	conflicts := project.Cloud().ConflictingEnvNames(project.Runtime().Env(), reserved)
+	conflicts := proVos.ReservedEnvNames(project.Runtime().Env(), reserved)
 	if len(conflicts) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: cloud.credentials es %q pero runtime.run.envs define %s.\n→ "+
-		"Quita esas variables de vexconfig.yaml, o cambia a \"credentials: %s\" si quieres usar tus propios secretos",
-		ErrCloudConfig, proVos.CredentialsPortal, strings.Join(conflicts, ", "), proVos.CredentialsEnv)
+	return fmt.Errorf("%w: el pipeline trae su bootstrap de nube, así que las credenciales las entrega vex, pero "+
+		"runtime.run.envs define %s.\n→ Quita esas variables de vexconfig.yaml", ErrCloudConfig, strings.Join(conflicts, ", "))
 }

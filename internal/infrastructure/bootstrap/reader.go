@@ -38,11 +38,11 @@ type Reader struct{}
 
 var _ application.BootstrapReader = Reader{}
 
-// Read lee bootstrap/<provider>/ de pipelineDir: valida el manifiesto y calcula la huella de la carpeta. Con
-// provider "" el pipeline debe traer exactamente una nube. Los enlaces simbólicos y los archivos especiales se
+// Read lee bootstrap/<nube>/ de pipelineDir: valida el manifiesto y calcula la huella de la carpeta. El pipeline
+// debe traer exactamente una nube. Los enlaces simbólicos y los archivos especiales se
 // rechazan: quien acepta un bootstrap debe poder ver todo lo que entra en la huella.
-func (Reader) Read(pipelineDir, provider string) (application.PipelineBootstrap, error) {
-	cloud, err := chooseCloud(filepath.Join(pipelineDir, rootDir), provider)
+func (Reader) Read(pipelineDir string) (application.PipelineBootstrap, error) {
+	cloud, err := chooseCloud(filepath.Join(pipelineDir, rootDir))
 	if err != nil {
 		return application.PipelineBootstrap{}, err
 	}
@@ -68,38 +68,26 @@ func (Reader) Read(pipelineDir, provider string) (application.PipelineBootstrap,
 	}, nil
 }
 
-// chooseCloud decide qué carpeta bootstrap/<nube>/ se lee.
-func chooseCloud(root, provider string) (string, error) {
+// Clouds lista las nubes para las que el pipeline trae bootstrap, sin leer ni validar ninguno.
+func (Reader) Clouds(pipelineDir string) ([]string, error) {
+	return listClouds(filepath.Join(pipelineDir, rootDir))
+}
+
+// chooseCloud decide qué carpeta bootstrap/<nube>/ se lee: la única que trae el pipeline.
+func chooseCloud(root string) (string, error) {
 	clouds, err := listClouds(root)
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case provider != "":
-		if !slices.Contains(clouds, provider) {
-			return "", fmt.Errorf("cloud.provider es %q pero el pipeline %s: corrige cloud.provider en vexconfig.yaml o quítalo",
-				provider, describeClouds(clouds))
-		}
-		return provider, nil
-	case len(clouds) == 0:
-		return "", fmt.Errorf("el pipeline no declara %s/<nube>/%s: no se puede usar con \"credentials: portal\"",
+	switch len(clouds) {
+	case 0:
+		return "", fmt.Errorf("el pipeline no declara %s/<nube>/%s: no trae un bootstrap que vex pueda aplicar ni usar",
 			rootDir, manifestName)
-	case len(clouds) > 1:
-		return "", fmt.Errorf("el pipeline soporta varias nubes (%s): declara cloud.provider en vexconfig.yaml",
-			strings.Join(clouds, ", "))
+	case 1:
+		return clouds[0], nil
 	}
-	return clouds[0], nil
-}
-
-func describeClouds(clouds []string) string {
-	if len(clouds) == 0 {
-		return "no trae ninguna carpeta " + rootDir + "/<nube>/"
-	}
-	folders := make([]string, len(clouds))
-	for i, cloud := range clouds {
-		folders[i] = path.Join(rootDir, cloud) + "/"
-	}
-	return "solo trae " + strings.Join(folders, ", ")
+	return "", fmt.Errorf("el pipeline trae bootstrap para varias nubes (%s) y vex aún no sabe elegir entre ellas: "+
+		"usa un pipeline con una sola carpeta %s/<nube>/", strings.Join(clouds, ", "), rootDir)
 }
 
 // listClouds devuelve, en orden, las carpetas de root con nombre de nube. Un enlace simbólico no cuenta.

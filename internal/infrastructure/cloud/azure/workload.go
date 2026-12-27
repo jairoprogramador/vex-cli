@@ -104,6 +104,19 @@ func (a Adapter) runner() Runner {
 
 func (a Adapter) Bootstrap() application.BootstrapProvider { return bootstrapper{az: a.runner()} }
 func (a Adapter) Trust() application.TrustProvider         { return truster{az: a.runner()} }
+func (a Adapter) Session() application.SessionProvider {
+	return sessionProvider{az: a.runner(), listen: listenForContainers}
+}
+
+// Terms son las palabras de Azure para lo que vex enseña.
+func (Adapter) Terms() application.CloudTerms {
+	return application.CloudTerms{
+		Account:       "suscripción",
+		Trust:         "la credencial federada «" + credentialName + "»",
+		Scope:         "un grupo de recursos",
+		TokenLifetime: "alrededor de una hora",
+	}
+}
 
 func (Adapter) Contract() application.ContractID         { return ContractV1 }
 func (a Adapter) Workload() application.WorkloadContract { return a }
@@ -111,10 +124,20 @@ func (a Adapter) Workload() application.WorkloadContract { return a }
 // Env arma las variables del contrato. Ningún valor llega al contenedor sin pasar por el formato de su clave:
 // un valor extraño acabaría como argumento de `az login` o de terraform.
 func (Adapter) Env(outputs application.ConnectionOutputs, tokenPath string) (map[string]string, []string, error) {
+	env, dropped, err := contractEnv(outputs)
+	if err != nil {
+		return nil, nil, err
+	}
+	env["AZURE_FEDERATED_TOKEN_FILE"] = tokenPath
+	env["ARM_OIDC_TOKEN_FILE_PATH"] = tokenPath
+	env["ARM_USE_OIDC"] = "true"
+	return env, dropped, nil
+}
+
+// contractEnv son las variables del contrato que no dependen de cómo se obtiene la credencial: el destino, las
+// salidas de la plantilla y dónde guarda `az` su sesión.
+func contractEnv(outputs application.ConnectionOutputs) (map[string]string, []string, error) {
 	env := map[string]string{
-		"AZURE_FEDERATED_TOKEN_FILE": tokenPath,
-		"ARM_OIDC_TOKEN_FILE_PATH":   tokenPath,
-		"ARM_USE_OIDC":               "true",
 		// La sesión de `az` vive en el directorio efímero del paso: el motor lo borra al terminar y el paso
 		// siguiente no la hereda.
 		"AZURE_CONFIG_DIR": application.ContainerStepTmpDir + "/azure",
@@ -203,10 +226,12 @@ func upperSnake(name string) string {
 	return out.String()
 }
 
-// ReservedEnvPrefixes: lo que el usuario no puede definir en runtime.run.envs cuando las credenciales salen del
-// portal, porque lo pisaría la sesión (o, peor, la sesión no lo pisaría y mezclaría dos identidades).
+// ReservedEnvPrefixes: lo que el usuario no puede definir en runtime.run.envs cuando vex da las credenciales,
+// porque lo pisaría la sesión (o, peor, la sesión no lo pisaría y mezclaría dos identidades). IDENTITY_, IMDS_ y
+// MSI_ son las variables con las que `az` busca una identidad administrada: con la sesión de la persona apuntan
+// al servicio de tokens de este equipo.
 func (Adapter) ReservedEnvPrefixes() []string {
-	return []string{"ARM_", "AZURE_", "VEX_AZURE_"}
+	return []string{"ARM_", "AZURE_", "VEX_AZURE_", "IDENTITY_", "IMDS_", "MSI_"}
 }
 
 // ExecutionContextKey identifica el destino del despliegue: directorio, suscripción, grupo de recursos y región.

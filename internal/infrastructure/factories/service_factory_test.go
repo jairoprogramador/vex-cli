@@ -1,38 +1,49 @@
 package factories
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
-	app "github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
+	"github.com/jairoprogramador/vex/internal/infrastructure/portalauth"
 )
 
-func TestBuildRunner_ElModoLocalEsElPorDefecto(t *testing.T) {
-	tests := []struct {
-		name       string
-		mode       config.ExecutionMode
-		wantRemote bool
+// La identidad de nube la decide que haya una sesión de vex sin vencer en este equipo.
+func TestVexSessionActive(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name  string
+		store stubTokenStore
+		want  bool
 	}{
-		{"local explícito", config.ModeLocal, false},
-		{"sin modo (ModeUnset) cae en local", config.ModeUnset, false},
-		{"el modo por defecto es local", config.DefaultMode, false},
-		{"remoto solo si se pide explícitamente", config.ModeRemote, true},
+		{"sin sesión guardada", stubTokenStore{err: portalauth.ErrTokenNotFound}, false},
+		{"sesión vigente", stubTokenStore{token: portalauth.Token{AccessToken: "t", ExpiresAt: now.Add(time.Hour)}}, true},
+		{"sesión vencida", stubTokenStore{token: portalauth.Token{AccessToken: "t", ExpiresAt: now.Add(-time.Hour)}}, false},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			runner, err := NewServiceFactory().BuildRunner(tt.mode, true, true)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := vexSessionActive(c.store)
 
 			assert.NoError(t, err)
-			_, isRemote := runner.(*app.RemoteExecutorService)
-			_, isLocal := runner.(*app.LocalExecutorService)
-			assert.Equal(t, tt.wantRemote, isRemote)
-			assert.Equal(t, !tt.wantRemote, isLocal)
+			assert.Equal(t, c.want, got)
 		})
 	}
+
+	_, err := vexSessionActive(stubTokenStore{err: errors.New("llavero bloqueado")})
+	assert.ErrorContains(t, err, "llavero bloqueado", "si no se puede leer la sesión no se adivina el camino")
 }
+
+type stubTokenStore struct {
+	token portalauth.Token
+	err   error
+}
+
+func (s stubTokenStore) Load() (portalauth.Token, error) { return s.token, s.err }
+func (stubTokenStore) Save(portalauth.Token) error       { return nil }
+func (stubTokenStore) Delete() error                     { return nil }
 
 type recordingNotifier struct{ warnings []string }
 

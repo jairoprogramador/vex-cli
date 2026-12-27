@@ -94,6 +94,23 @@ func TestBootstrap_SinTerminalNoEmpieza(t *testing.T) {
 	assert.Contains(t, stderr, "vex bootstrap <ambiente> --check")
 }
 
+// Sin sesión de la nube, el comando pregunta si la abre con el comando que le dice el adaptador.
+func TestBootstrap_OfreceAbrirLaSesionDeLaNube(t *testing.T) {
+	fake, answers := &fakeBootstrapper{plan: planFor(application.BootstrapUpToDate, false)}, &fakeAcceptor{terminal: true}
+	answers.answer = true
+	useBootstrapper(t, fake, answers)
+
+	_, _, err := run(t, bootstrapCmd, "sand")
+	require.NoError(t, err)
+	require.NotNil(t, fake.opts.OfferLogin)
+
+	accepted, err := fake.opts.OfferLogin("nube login")
+
+	require.NoError(t, err)
+	assert.True(t, accepted)
+	assert.Equal(t, "No hay una sesión de la nube en este equipo. ¿Abrirla ahora con `nube login`?", answers.lastAsk)
+}
+
 func TestBootstrap_MuestraElPlanYAplicaSoloSiSeAcepta(t *testing.T) {
 	t.Run("sí", func(t *testing.T) {
 		fake, answers := &fakeBootstrapper{plan: planFor(application.BootstrapConnect, false)}, &fakeAcceptor{terminal: true}
@@ -104,7 +121,9 @@ func TestBootstrap_MuestraElPlanYAplicaSoloSiSeAcepta(t *testing.T) {
 		stdout, _, err := run(t, bootstrapCmd, "sand")
 
 		require.NoError(t, err)
-		assert.Equal(t, application.BootstrapOptions{Environment: "sand", Region: "eastus2", Reconnect: true}, fake.opts)
+		assert.Equal(t, "sand", fake.opts.Environment)
+		assert.Equal(t, "eastus2", fake.opts.Region)
+		assert.True(t, fake.opts.Reconnect)
 		assert.Equal(t, "¿Aplicar este bootstrap en tu nube?", answers.lastAsk)
 		assert.True(t, fake.acceptance.Confirmed)
 		assert.Empty(t, fake.acceptance.Typed)
@@ -167,12 +186,12 @@ func TestBootstrap_SinNadaQueAplicarNoPregunta(t *testing.T) {
 }
 
 func TestBootstrap_LosErroresSalenConSuMensaje(t *testing.T) {
-	fake, answers := &fakeBootstrapper{planErr: application.ErrBootstrapNeedsPortal}, &fakeAcceptor{terminal: true}
+	fake, answers := &fakeBootstrapper{planErr: application.ErrIssuerNotConfigured}, &fakeAcceptor{terminal: true}
 	useBootstrapper(t, fake, answers)
 
 	_, stderr, err := run(t, bootstrapCmd, "sand")
 
-	require.ErrorIs(t, err, application.ErrBootstrapNeedsPortal)
+	require.ErrorIs(t, err, application.ErrIssuerNotConfigured)
 	assert.NotEmpty(t, stderr)
 }
 

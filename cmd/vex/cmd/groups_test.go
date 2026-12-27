@@ -29,14 +29,14 @@ func helpOf(t *testing.T, root *cobra.Command) string {
 }
 
 func TestApplyGroups_LaAyudaSeAgrupaPorEncabezados(t *testing.T) {
-	root := newTestRoot("init", "run", "config")
+	root := newTestRoot("init", "run", "version")
 
 	applyGroups(root)
 
 	help := helpOf(t, root)
 	assert.Contains(t, help, "Empezar:\n  init")
 	assert.Contains(t, help, "Ejecutar:\n  run")
-	assert.Contains(t, help, "Configuración:\n  config")
+	assert.Contains(t, help, "Configuración:\n  version")
 }
 
 func TestApplyGroups_NoMuestraEncabezadosVacios(t *testing.T) {
@@ -72,8 +72,8 @@ func TestGroupOf_TodoComandoApuntaAUnGrupoQueExiste(t *testing.T) {
 }
 
 func TestRunCmd_ComparteLosFlagsDelAtajo(t *testing.T) {
-	assert.NotNil(t, runCmd.Flags().Lookup("mode"))
-	assert.NotNil(t, runCmd.Flags().Lookup("no-follow"))
+	assert.NotNil(t, runCmd.Flags().Lookup("no-check"))
+	assert.Nil(t, runCmd.Flags().Lookup("mode"), "local o remoto ya no se elige: lo decide la sesión de vex")
 	assert.NoError(t, runCmd.Args(runCmd, []string{"release", "prod"}))
 	assert.Error(t, runCmd.Args(runCmd, []string{}), "sin paso no hay qué ejecutar")
 	assert.Error(t, runCmd.Args(runCmd, []string{"a", "b", "c"}))

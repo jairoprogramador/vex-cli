@@ -141,12 +141,12 @@ var neutralRules = []CatalogRule{
 	typed("plantilla_no_coincide", &TemplateMismatchError{PipelineURL: "https://github.com/acme/pipe.git", Commit: "0123abc"},
 		func(e *TemplateMismatchError) (string, string) {
 			return fmt.Sprintf("El bootstrap de %s en el commit %s no es el que publica el catálogo firmado de vex.", e.PipelineURL, e.Commit),
-				"No se aplicó ni se ejecutó nada. Ejecuta `vex arq` para volver a la plantilla del catálogo; si no cambiaste nada, avisa en " + storeIssues
+				"No se aplicó ni se ejecutó nada. Pon en pipeline.ref de vexconfig.yaml un commit que publique el catálogo; si no cambiaste nada, avisa en " + storeIssues
 		}),
 	typed("imagen_sin_firma", &ImageVerificationError{Image: "acme/runtime", Tag: "1.0.0", Reason: ErrImageNotSigned},
 		imageRule(ErrImageNotSigned, func(e *ImageVerificationError) (string, string) {
 			return fmt.Sprintf("La imagen de runtime «%s» no tiene firma de vex.", e.Image),
-				noCredentials + " Usa una imagen oficial (`vex arq` la elige) o construye la tuya con un Dockerfile en runtime.image"
+				noCredentials + " Usa una imagen oficial de vex o construye la tuya con un Dockerfile en runtime.image"
 		})),
 	typed("imagen_otra_identidad", &ImageVerificationError{Image: "acme/runtime", Reason: ErrImageIdentity, Signer: "https://example.com/otro"},
 		imageRule(ErrImageIdentity, func(e *ImageVerificationError) (string, string) {
@@ -156,7 +156,7 @@ var neutralRules = []CatalogRule{
 	typed("imagen_digest_movido", &ImageVerificationError{Image: "acme/runtime", Tag: "1.0.0", Reason: ErrImageDigestMoved},
 		imageRule(ErrImageDigestMoved, func(e *ImageVerificationError) (string, string) {
 			return fmt.Sprintf("El tag «%s» de «%s» ya no apunta al digest fijado en vexconfig.yaml.", e.Tag, e.Image),
-				noCredentials + " Un tag de versión no debería cambiar: revisa el release de la imagen, o ejecuta `vex arq` para tomar la del catálogo"
+				noCredentials + " Un tag de versión no debería cambiar: revisa el release de la imagen y fija en runtime.image el digest que publica"
 		})),
 	typed("imagen_registro", &ImageVerificationError{Image: "acme/runtime", Reason: ErrImageRegistry},
 		imageRule(ErrImageRegistry, func(e *ImageVerificationError) (string, string) {
@@ -171,9 +171,9 @@ var neutralRules = []CatalogRule{
 			return capitalize(message) + ".", "Actualiza vex (`vex version` dice cuál tienes)"
 		}),
 	selfExplained("config_nube_invalida", ErrCloudConfig,
-		fmt.Errorf("%w: cloud.credentials es \"portal\" pero runtime.run.envs define X", ErrCloudConfig),
-		"Quita esas variables de vexconfig.yaml, o usa «credentials: env» si quieres tus propios secretos"),
-	Fixed("credenciales_portal_no_disponibles", ErrPortalCredentialsUnavailable,
+		fmt.Errorf("%w: las credenciales de nube salen del portal pero runtime.run.envs define X", ErrCloudConfig),
+		"Quita esas variables de vexconfig.yaml: el pipeline trae bootstrap de nube y vex entrega esas credenciales"),
+	Fixed("credenciales_portal_no_disponibles", ErrCloudCredentialsUnavailable,
 		"vexconfig.yaml pide las credenciales del portal, pero esta compilación de vex no puede obtenerlas.",
 		"Instala una versión oficial de vex"),
 	typed("nombre_invalido", &InvalidEngineNameError{What: "el ambiente"},
@@ -186,9 +186,6 @@ var neutralRules = []CatalogRule{
 		}),
 
 	// vex bootstrap.
-	Fixed("sin_credenciales_portal", ErrBootstrapNeedsPortal,
-		"Este proyecto no usa las credenciales del portal, así que no hay nube que conectar.",
-		"Para usarlas, pon en vexconfig.yaml: cloud: { credentials: portal }"),
 	Fixed("emisor_no_configurado", ErrIssuerNotConfigured,
 		"Este binario de vex no trae configurado el emisor de tokens y no puede crear confianzas en tu nube.",
 		"Instala una versión oficial de vex"),

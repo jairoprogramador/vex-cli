@@ -9,8 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 )
 
 type fakeRollbackEngine struct {
@@ -60,6 +58,12 @@ func newRollbackHarness(t *testing.T, opts ...projectOption) *rollbackHarness {
 		service: NewRollbackService(workspace, engine, presenter, recents, WithRollbackImageVerifier(&fakeImageVerifier{})), engine: engine,
 		sources: sources, presenter: presenter, recents: recents,
 	}
+}
+
+// withPipelineBootstrap hace que el pipeline traiga bootstrap de nube: sus pasos piden credenciales.
+func (h *rollbackHarness) withPipelineBootstrap() *rollbackHarness {
+	h.service.bootstraps = pipelineBootstrap()
+	return h
 }
 
 func (h *rollbackHarness) knowDeployment(t *testing.T, id, environment string, at time.Time) {
@@ -232,22 +236,22 @@ func TestRollback_SiFallaElClonadoNoSeLlamaAlMotor(t *testing.T) {
 	assert.Zero(t, h.engine.attempts)
 }
 
-func TestRollback_PortalConVariableReservadaSeDetieneSinClonar(t *testing.T) {
-	h := newRollbackHarness(t, withCloud(t, "", proVos.CredentialsPortal), withEnv(t, "VEX_BOOTSTRAP_X", "y"))
+func TestRollback_VariableReservadaConBootstrapSeDetieneTrasMirarElPipeline(t *testing.T) {
+	h := newRollbackHarness(t, withEnv(t, "VEX_BOOTSTRAP_X", "y")).withPipelineBootstrap()
 
 	err := h.service.Run(context.Background(), RollbackPlan{DeploymentID: idB, Environment: "prod"})
 
 	require.ErrorIs(t, err, ErrCloudConfig)
 	assert.ErrorContains(t, err, "VEX_BOOTSTRAP_X")
-	assert.Empty(t, h.sources.calls, "no clona nada")
+	assert.Equal(t, []string{"https://github.com/local/pipe.git@main"}, h.sources.calls, "solo mira el pipeline")
 	assert.Zero(t, h.engine.attempts)
 }
 
 func newPortalRollbackHarness(t *testing.T, opts ...projectOption) (*rollbackHarness, *fakeCredentials) {
 	t.Helper()
-	h := newRollbackHarness(t, append(opts, withCloud(t, "", proVos.CredentialsPortal))...)
+	h := newRollbackHarness(t, opts...).withPipelineBootstrap()
 	credentials := newFakeCredentials()
-	WithRollbackPortalCredentials(credentials)(h.service)
+	WithRollbackCloudCredentials(credentials)(h.service)
 	return h, credentials
 }
 
@@ -300,13 +304,13 @@ func TestRollback_SiNoSePuedeAbrirLaSesionNoHayRollback(t *testing.T) {
 	assert.Zero(t, h.engine.attempts)
 }
 
-func TestRollback_PortalSinFuenteDeCredencialesSeDetieneSinClonar(t *testing.T) {
-	h := newRollbackHarness(t, withCloud(t, "", proVos.CredentialsPortal))
+func TestRollback_PortalSinFuenteDeCredencialesSeDetieneTrasMirarElPipeline(t *testing.T) {
+	h := newRollbackHarness(t).withPipelineBootstrap()
 
 	err := h.service.Run(context.Background(), rollbackPlan)
 
-	require.ErrorIs(t, err, ErrPortalCredentialsUnavailable)
-	assert.Empty(t, h.sources.calls)
+	require.ErrorIs(t, err, ErrCloudCredentialsUnavailable)
+	assert.Equal(t, []string{"https://github.com/local/pipe.git@main"}, h.sources.calls, "solo mira el pipeline")
 	assert.Zero(t, h.engine.attempts)
 }
 

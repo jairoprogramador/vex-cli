@@ -46,20 +46,25 @@ func WithPreflight(guard *PipelineGuard) LocalExecutorOption {
 	}
 }
 
-// WithPortalCredentials inyecta la fuente de credenciales de nube que se usa cuando el proyecto declara
-// cloud.credentials: portal. Sin ella, un proyecto así no se puede ejecutar.
-func WithPortalCredentials(credentials CloudCredentials) LocalExecutorOption {
-	return func(s *LocalExecutorService) { s.portalCreds = credentials }
+// WithCloudCredentials inyecta la fuente de credenciales de nube que se usa cuando el proyecto declara
+// el pipeline trae bootstrap de nube. Sin ella, un proyecto así no se puede ejecutar.
+func WithCloudCredentials(credentials CloudCredentials) LocalExecutorOption {
+	return func(s *LocalExecutorService) { s.cloudCreds = credentials }
 }
 
-// WithCloudPreparer inyecta la preparación de los proyectos con cloud.credentials: portal: sesión de vex,
+// WithCloudPreparer inyecta la preparación de los proyectos cuyo pipeline trae bootstrap de nube: sesión de vex,
 // proyecto en el portal y conexión de nube comprobada antes de crear ningún contenedor.
-func WithCloudPreparer(preparer *CloudPreparer) LocalExecutorOption {
-	return func(s *LocalExecutorService) { s.preparer = preparer }
+func WithCloudPreparer(preparer CloudPreparing) LocalExecutorOption {
+	return func(s *LocalExecutorService) {
+		s.preparer = preparer
+		if preparer != nil {
+			s.bootstraps = preparer.reader()
+		}
+	}
 }
 
 // WithImageVerifier inyecta quien verifica la firma de la imagen antes de que reciba credenciales del portal.
-// Sin él, un proyecto con cloud.credentials: portal y una imagen de registro no se ejecuta.
+// Sin él, un proyecto cuyo pipeline trae bootstrap de nube y una imagen de registro no se ejecuta.
 func WithImageVerifier(verifier ImageVerifier) LocalExecutorOption {
 	return func(s *LocalExecutorService) { s.verifier = verifier }
 }
@@ -78,10 +83,12 @@ type LocalExecutorService struct {
 	recorder  AttemptRecorder
 	guard     *PipelineGuard // pre-vuelo: nil si no se comprueba antes de ejecutar
 	explainer *PipelineGuard // explica los errores de ambiente/paso: nil si no se explican
-	// portalCreds es la fuente de credenciales para cloud.credentials: portal; nil si no se inyectó.
-	portalCreds CloudCredentials
-	// preparer prepara los proyectos con cloud.credentials: portal; nil si no se inyectó.
-	preparer *CloudPreparer
+	// cloudCreds es la fuente de credenciales cuando el pipeline trae bootstrap de nube; nil si no se inyectó.
+	cloudCreds CloudCredentials
+	// preparer prepara los proyectos cuyo pipeline trae bootstrap de nube; nil si no se inyectó.
+	preparer CloudPreparing
+	// bootstraps mira si el pipeline trae bootstrap de nube: es lo que decide si sus pasos reciben credenciales.
+	bootstraps BootstrapReader
 	// verifier comprueba la firma de la imagen de runtime de esos proyectos.
 	verifier ImageVerifier
 	// timingsFile es donde se guardan los tiempos de cada ejecución; "" si no se guardan.
@@ -129,15 +136,22 @@ func (s *LocalExecutorService) run(ctx context.Context, step, environment string
 	if err := s.workspace.Metadata(project).Validate(); err != nil {
 		return err
 	}
-	if err := ValidateCloudConfig(project, proVos.NeutralReservedEnvPrefixes); err != nil {
-		return err
-	}
-	credentials, err := selectCredentials(project, s.portalCreds)
+	// El pipeline dice si sus pasos necesitan credenciales de nube.
+	early, err := lookAtPipeline(ctx, s.workspace, s.bootstraps, project)
 	if err != nil {
 		return err
 	}
-	// Antes de clonar: el portal puede corregir de qué pipeline se trata. Sin portal no se le llama nunca.
-	preparation, err := beginCloud(ctx, s.preparer, project, timer)
+	if early.wantsCloud() {
+		if err := ValidateCloudConfig(project, proVos.NeutralReservedEnvPrefixes); err != nil {
+			return err
+		}
+	}
+	credentials, err := selectCredentials(early.wantsCloud(), s.cloudCreds)
+	if err != nil {
+		return err
+	}
+	// El portal puede corregir de qué pipeline se trata: si lo hace, se clona ese. Sin portal no se le llama nunca.
+	preparation, err := beginCloud(ctx, s.preparer, project, timer, early)
 	if err != nil {
 		return err
 	}
@@ -150,14 +164,14 @@ func (s *LocalExecutorService) run(ctx context.Context, step, environment string
 	if err != nil {
 		return err
 	}
-	pipelineSource, err := s.workspace.ClonePipeline(ctx, project)
+	pipelineSource, err := early.pipeline(ctx, s.workspace, project)
 	if err != nil {
 		return err
 	}
 
 	// Antes del primer contenedor y de abrir la sesión de nube: una imagen sin verificar no recibe credenciales.
 	stopVerify := timer.Phase("imagen")
-	image, err := resolveRunImage(ctx, s.workspace, project, s.verifier)
+	image, err := resolveRunImage(ctx, s.workspace, project, s.verifier, early.wantsCloud())
 	stopVerify()
 	if err != nil {
 		return err

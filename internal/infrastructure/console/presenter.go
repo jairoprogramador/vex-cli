@@ -45,6 +45,12 @@ func (p *Presenter) Warn(message string) {
 
 func (p *Presenter) CloudConnected(connection application.CloudNotice) {
 	p.cloud = &connection
+	if connection.ConnectionID == "" {
+		// Sin sesión de vex no hay conexión: los pasos de nube corren con la sesión de la persona.
+		p.Info(fmt.Sprintf("Los pasos de nube usan tu sesión de la nube (%s) · detalle: vex bootstrap %s --check",
+			connection.Contract, connection.Environment))
+		return
+	}
 	p.Info(fmt.Sprintf("Conexión de nube activa (%s · %s) · detalle: vex bootstrap %s --check",
 		connection.Contract, shortConnectionID(connection.ConnectionID), connection.Environment))
 }

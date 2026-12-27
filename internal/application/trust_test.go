@@ -8,8 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 )
 
 // fakeImageVerifier da por buena cualquier imagen y devuelve la misma referencia que se pidió, salvo que se le
@@ -115,9 +113,9 @@ func TestSEC31_ImagenSinFirmaNoAbreSesion(t *testing.T) {
 		"registro caído": ErrImageRegistry,
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal)))
+			h := newHarness(t, newProject(t)).withPipelineBootstrap()
 			credentials := newFakeCredentials()
-			WithPortalCredentials(credentials)(h.executor)
+			WithCloudCredentials(credentials)(h.executor)
 			WithImageVerifier(&fakeImageVerifier{err: &ImageVerificationError{Image: "local/runtime", Reason: reason}})(h.executor)
 
 			err := h.executor.Run(context.Background(), "deploy", "sand")
@@ -130,9 +128,9 @@ func TestSEC31_ImagenSinFirmaNoAbreSesion(t *testing.T) {
 }
 
 func TestSEC31_SinVerificadorNoSeEjecutaConPortal(t *testing.T) {
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal)))
+	h := newHarness(t, newProject(t)).withPipelineBootstrap()
 	credentials := newFakeCredentials()
-	WithPortalCredentials(credentials)(h.executor)
+	WithCloudCredentials(credentials)(h.executor)
 	h.executor.verifier = nil
 
 	err := h.executor.Run(context.Background(), "deploy", "sand")
@@ -142,8 +140,8 @@ func TestSEC31_SinVerificadorNoSeEjecutaConPortal(t *testing.T) {
 }
 
 func TestSEC31_TagMutableSeEjecutaPorDigest(t *testing.T) {
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal), withImage("reg.io/vex/node:1.2.3")))
-	WithPortalCredentials(newFakeCredentials())(h.executor)
+	h := newHarness(t, newProject(t, withImage("reg.io/vex/node:1.2.3"))).withPipelineBootstrap()
+	WithCloudCredentials(newFakeCredentials())(h.executor)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	verifier := &fakeImageVerifier{trusted: &TrustedImage{Reference: "reg.io/vex/node@" + digest, Digest: digest, Mutable: true}}
 	WithImageVerifier(verifier)(h.executor)
@@ -158,8 +156,8 @@ func TestSEC31_TagMutableSeEjecutaPorDigest(t *testing.T) {
 
 func TestSEC31_ImagenFijadaSeVerificaConSuDigest(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("b", 64)
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal), withImage("reg.io/vex/node:1.2.3@"+digest)))
-	WithPortalCredentials(newFakeCredentials())(h.executor)
+	h := newHarness(t, newProject(t, withImage("reg.io/vex/node:1.2.3@"+digest))).withPipelineBootstrap()
+	WithCloudCredentials(newFakeCredentials())(h.executor)
 	verifier := &fakeImageVerifier{trusted: &TrustedImage{Reference: "reg.io/vex/node@" + digest, Digest: digest}}
 	WithImageVerifier(verifier)(h.executor)
 
@@ -170,8 +168,8 @@ func TestSEC31_ImagenFijadaSeVerificaConSuDigest(t *testing.T) {
 }
 
 func TestSEC31_DockerfileLocalAdvierte(t *testing.T) {
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal), withImage("Dockerfile")))
-	WithPortalCredentials(newFakeCredentials())(h.executor)
+	h := newHarness(t, newProject(t, withImage("Dockerfile"))).withPipelineBootstrap()
+	WithCloudCredentials(newFakeCredentials())(h.executor)
 	verifier := &fakeImageVerifier{}
 	WithImageVerifier(verifier)(h.executor)
 
@@ -191,9 +189,9 @@ func TestSEC31_SinPortalNoSeVerifica(t *testing.T) {
 }
 
 func TestSEC31_RollbackTampocoAbreSesionSinFirma(t *testing.T) {
-	h := newRollbackHarness(t, withCloud(t, "", proVos.CredentialsPortal))
+	h := newRollbackHarness(t).withPipelineBootstrap()
 	credentials := newFakeCredentials()
-	WithRollbackPortalCredentials(credentials)(h.service)
+	WithRollbackCloudCredentials(credentials)(h.service)
 	WithRollbackImageVerifier(&fakeImageVerifier{err: &ImageVerificationError{Image: "local/runtime", Reason: ErrImageNotSigned}})(h.service)
 
 	err := h.service.Run(context.Background(), RollbackPlan{DeploymentID: "d-1", Environment: "sand"})

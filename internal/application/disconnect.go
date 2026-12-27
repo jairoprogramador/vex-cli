@@ -13,11 +13,19 @@ import (
 var ErrNoCloudConnection = errors.New("no hay conexión de nube que desconectar")
 
 // DisconnectPlan es la conexión que se va a cortar.
+// ErrDisconnectNeedsVexSession: `vex disconnect` corta la conexión de vex, y sin sesión de vex no hay ninguna.
+var ErrDisconnectNeedsVexSession = errors.New(
+	"vex disconnect corta la conexión de vex con tu nube y no has iniciado sesión en vex: sin ella no hay conexión " +
+		"ni confianza de vex que retirar.\n→ Lo que creó el bootstrap es tuyo: bórralo en tu nube si ya no lo necesitas.\n" +
+		"→ Si el ambiente se conectó con una sesión de vex: vex login y repite")
+
 type DisconnectPlan struct {
 	Environment  string
 	ConnectionID string
 	Status       string
 	Contract     ContractID
+	// Terms son las palabras de la nube de la conexión; vacío si aún no se sabe cuál es.
+	Terms CloudTerms
 
 	project *aggregates.Project
 	outputs *ConnectionOutputs
@@ -80,6 +88,9 @@ func (s *DisconnectService) Plan(ctx context.Context, environment string) (*Disc
 	}
 	if conn.Outputs != nil {
 		plan.Contract = conn.Outputs.ContractID
+		if adapter, err := s.adapters.Lookup(plan.Contract); err == nil {
+			plan.Terms = adapter.Terms()
+		}
 	}
 	return plan, nil
 }
@@ -114,7 +125,7 @@ func (s *DisconnectService) Run(ctx context.Context, plan *DisconnectPlan) (Disc
 func (s *DisconnectService) removeTrust(ctx context.Context, plan *DisconnectPlan, result *DisconnectResult) {
 	if plan.outputs == nil {
 		result.Pending = "la conexión no llegó a activarse, así que el portal no sabe qué dejó en la nube. " +
-			"Si el bootstrap llegó a aplicarse, borra a mano la credencial federada de la identidad de despliegue"
+			"Si el bootstrap llegó a aplicarse, retira a mano la confianza de vex de la identidad de despliegue"
 		return
 	}
 	adapter, err := s.adapters.Lookup(plan.outputs.ContractID)
@@ -123,8 +134,8 @@ func (s *DisconnectService) removeTrust(ctx context.Context, plan *DisconnectPla
 		return
 	}
 	projectID := plan.project.ID().String()
-	guide := adapter.Trust().Cleanup(*plan.outputs,
-		BootstrapOperationName(ProjectSlug(plan.project.Data().Name(), projectID), plan.Environment))
+	guide := adapter.Trust().Cleanup(*plan.outputs, BootstrapOperationName(
+		ProjectSlug(plan.project.Data().Name(), projectID), plan.Environment, adapter.Bootstrap().OperationNameLimit()))
 	result.Cleanup = guide.DeleteResources
 	result.Manual = guide.RemoveTrust
 

@@ -42,8 +42,8 @@ func starterPipeline(t *testing.T) string {
 func TestRead_LeeElManifiestoYLaHuella(t *testing.T) {
 	dir := starterPipeline(t)
 
-	for _, provider := range []string{"", "azure"} {
-		got, err := Reader{}.Read(dir, provider)
+	{
+		got, err := Reader{}.Read(dir)
 
 		require.NoError(t, err)
 		assert.Equal(t, "azure", got.Cloud)
@@ -64,7 +64,7 @@ func TestRead_LeeElManifiestoYLaHuella(t *testing.T) {
 }
 
 func TestRead_LaHuellaCubreTodaLaCarpeta(t *testing.T) {
-	base, err := Reader{}.Read(starterPipeline(t), "")
+	base, err := Reader{}.Read(starterPipeline(t))
 	require.NoError(t, err)
 
 	changes := map[string]map[string]string{
@@ -87,7 +87,7 @@ func TestRead_LaHuellaCubreTodaLaCarpeta(t *testing.T) {
 	}
 	for name, files := range changes {
 		t.Run(name, func(t *testing.T) {
-			got, err := Reader{}.Read(writePipeline(t, files), "")
+			got, err := Reader{}.Read(writePipeline(t, files))
 
 			require.NoError(t, err)
 			assert.NotEqual(t, base.Fingerprint, got.Fingerprint)
@@ -99,7 +99,7 @@ func TestRead_LaHuellaCubreTodaLaCarpeta(t *testing.T) {
 			"bootstrap/azure/bootstrap.yaml": strings.ReplaceAll(starterManifest, "\n", "\r\n"),
 			"bootstrap/azure/main.json":      "{}\r\n",
 			"bootstrap/azure/main.bicep":     "targetScope = 'subscription'\r\n",
-		}), "")
+		}))
 
 		require.NoError(t, err)
 		assert.Equal(t, base.Fingerprint, got.Fingerprint)
@@ -107,38 +107,20 @@ func TestRead_LaHuellaCubreTodaLaCarpeta(t *testing.T) {
 }
 
 func TestRead_EligeLaCarpetaDeLaNube(t *testing.T) {
-	twoClouds := map[string]string{
-		"bootstrap/azure/bootstrap.yaml": starterManifest,
-		"bootstrap/azure/main.json":      "{}",
-		"bootstrap/aws/bootstrap.yaml":   "contract: aws/v1\ntemplate: main.json\ncloud_steps: [deploy]\n",
-		"bootstrap/aws/main.json":        "{}",
-	}
+	t.Run("varias nubes: vex aún no sabe elegir", func(t *testing.T) {
+		_, err := Reader{}.Read(writePipeline(t, map[string]string{
+			"bootstrap/azure/bootstrap.yaml": starterManifest,
+			"bootstrap/azure/main.json":      "{}",
+			"bootstrap/aws/bootstrap.yaml":   "contract: aws/v1\ntemplate: main.json\ncloud_steps: [deploy]\n",
+			"bootstrap/aws/main.json":        "{}",
+		}))
 
-	t.Run("con provider lee esa", func(t *testing.T) {
-		got, err := Reader{}.Read(writePipeline(t, twoClouds), "aws")
-
-		require.NoError(t, err)
-		assert.Equal(t, application.ContractID("aws/v1"), got.Manifest.Contract)
-	})
-	t.Run("provider que el pipeline no trae", func(t *testing.T) {
-		_, err := Reader{}.Read(starterPipeline(t), "aws")
-
-		assert.ErrorContains(t, err, `cloud.provider es "aws" pero el pipeline solo trae bootstrap/azure/`)
-	})
-	t.Run("varias nubes sin provider", func(t *testing.T) {
-		_, err := Reader{}.Read(writePipeline(t, twoClouds), "")
-
-		assert.ErrorContains(t, err, "varias nubes (aws, azure): declara cloud.provider")
+		assert.ErrorContains(t, err, "bootstrap para varias nubes (aws, azure)")
 	})
 	t.Run("sin carpeta de bootstrap", func(t *testing.T) {
-		_, err := Reader{}.Read(writePipeline(t, map[string]string{"pipeline.yaml": "x"}), "")
+		_, err := Reader{}.Read(writePipeline(t, map[string]string{"pipeline.yaml": "x"}))
 
 		assert.ErrorContains(t, err, "el pipeline no declara bootstrap/<nube>/bootstrap.yaml")
-	})
-	t.Run("provider sin ninguna carpeta", func(t *testing.T) {
-		_, err := Reader{}.Read(writePipeline(t, map[string]string{"pipeline.yaml": "x"}), "azure")
-
-		assert.ErrorContains(t, err, "no trae ninguna carpeta bootstrap/<nube>/")
 	})
 }
 
@@ -174,7 +156,7 @@ func TestRead_ManifiestosInvalidos(t *testing.T) {
 				"bootstrap/azure/main.json":      "{}",
 			})
 
-			_, err := Reader{}.Read(dir, "")
+			_, err := Reader{}.Read(dir)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "bootstrap/azure/bootstrap.yaml")
@@ -194,7 +176,7 @@ func TestRead_DemasiadosProviders(t *testing.T) {
 		"bootstrap/azure/main.json": "{}",
 	})
 
-	_, err := Reader{}.Read(dir, "")
+	_, err := Reader{}.Read(dir)
 
 	assert.ErrorContains(t, err, "como máximo 20")
 }
@@ -202,7 +184,7 @@ func TestRead_DemasiadosProviders(t *testing.T) {
 func TestRead_SinManifiesto(t *testing.T) {
 	dir := writePipeline(t, map[string]string{"bootstrap/azure/main.json": "{}"})
 
-	_, err := Reader{}.Read(dir, "")
+	_, err := Reader{}.Read(dir)
 
 	assert.ErrorContains(t, err, "bootstrap/azure/bootstrap.yaml: falta el manifiesto")
 }
@@ -215,7 +197,7 @@ func TestRead_RechazaEnlacesSimbolicos(t *testing.T) {
 		dir := writePipeline(t, map[string]string{"bootstrap/azure/bootstrap.yaml": starterManifest})
 		require.NoError(t, os.Symlink(outside, filepath.Join(dir, "bootstrap", "azure", "main.json")))
 
-		_, err := Reader{}.Read(dir, "")
+		_, err := Reader{}.Read(dir)
 
 		assert.ErrorContains(t, err, "main.json: no se permiten enlaces ni archivos especiales")
 	})
@@ -225,7 +207,7 @@ func TestRead_RechazaEnlacesSimbolicos(t *testing.T) {
 		require.NoError(t, os.WriteFile(target, []byte(starterManifest), 0o600))
 		require.NoError(t, os.Symlink(target, filepath.Join(dir, "bootstrap", "azure", "bootstrap.yaml")))
 
-		_, err := Reader{}.Read(dir, "")
+		_, err := Reader{}.Read(dir)
 
 		assert.ErrorContains(t, err, "bootstrap.yaml: no se permiten enlaces ni archivos especiales")
 	})
@@ -235,16 +217,16 @@ func TestRead_RechazaEnlacesSimbolicos(t *testing.T) {
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "bootstrap"), 0o755))
 		require.NoError(t, os.Symlink(filepath.Join(real, "bootstrap", "azure"), filepath.Join(dir, "bootstrap", "azure")))
 
-		_, err := Reader{}.Read(dir, "azure")
+		_, err := Reader{}.Read(dir)
 
-		assert.ErrorContains(t, err, "no trae ninguna carpeta", "un enlace no cuenta como carpeta de nube")
+		assert.ErrorContains(t, err, "el pipeline no declara bootstrap/<nube>/", "un enlace no cuenta como carpeta de nube")
 	})
 	t.Run("bootstrap es un enlace", func(t *testing.T) {
 		real := starterPipeline(t)
 		dir := writePipeline(t, map[string]string{"pipeline.yaml": "x"})
 		require.NoError(t, os.Symlink(filepath.Join(real, "bootstrap"), filepath.Join(dir, "bootstrap")))
 
-		_, err := Reader{}.Read(dir, "")
+		_, err := Reader{}.Read(dir)
 
 		assert.ErrorContains(t, err, "bootstrap/ debe ser una carpeta del pipeline")
 	})
@@ -257,7 +239,7 @@ func TestRead_LimitesDeLaCarpeta(t *testing.T) {
 			"bootstrap/azure/main.json":      strings.Repeat("a", MaxTotalBytes),
 		})
 
-		_, err := Reader{}.Read(dir, "")
+		_, err := Reader{}.Read(dir)
 
 		var hashErr *HashError
 		require.ErrorAs(t, err, &hashErr)
@@ -270,7 +252,7 @@ func TestRead_LimitesDeLaCarpeta(t *testing.T) {
 			files[filepath.Join("bootstrap/azure/modules", strings.Repeat("m", i+1)+".json")] = "{}"
 		}
 
-		_, err := Reader{}.Read(writePipeline(t, files), "")
+		_, err := Reader{}.Read(writePipeline(t, files))
 
 		var hashErr *HashError
 		require.ErrorAs(t, err, &hashErr)
@@ -283,7 +265,7 @@ func TestRead_LimitesDeLaCarpeta(t *testing.T) {
 			"bootstrap/azure/logo.png":       "\xff\xfe\xfa",
 		})
 
-		_, err := Reader{}.Read(dir, "")
+		_, err := Reader{}.Read(dir)
 
 		var hashErr *HashError
 		require.ErrorAs(t, err, &hashErr)
@@ -300,7 +282,20 @@ func TestHashDePlantilla(t *testing.T) {
 	if dir == "" {
 		t.Skip("VEX_HASH_DIR no definido")
 	}
-	got, err := Reader{}.Read(dir, os.Getenv("VEX_HASH_CLOUD"))
+	got, err := Reader{}.Read(dir)
 	require.NoError(t, err)
 	t.Logf("bootstrap/%s (%s): %s", got.Cloud, got.Manifest.Contract, got.Fingerprint)
+}
+
+// Clouds solo mira qué nubes trae el pipeline: sirve para saber si pide el portal sin leer ningún bootstrap.
+func TestClouds_ListaLasNubesDelPipeline(t *testing.T) {
+	clouds, err := Reader{}.Clouds(writePipeline(t, map[string]string{
+		"bootstrap/azure/bootstrap.yaml": "x", "bootstrap/aws/bootstrap.yaml": "x", "bootstrap/LEEME.md": "x",
+	}))
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"azure", "aws"}, clouds)
+
+	clouds, err = Reader{}.Clouds(writePipeline(t, map[string]string{"steps/01-test/commands.yaml": "x"}))
+	require.NoError(t, err)
+	assert.Empty(t, clouds, "un pipeline sin bootstrap/ no pide el portal")
 }

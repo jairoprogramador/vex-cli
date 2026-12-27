@@ -32,6 +32,8 @@ type CheckReport struct {
 	Contract    ContractID
 	Account     []LabeledValue
 	Items       []CheckItem
+	// SessionOnly: se auditó solo lo aplicado con la sesión de la nube; no hay conexión de vex.
+	SessionOnly bool
 }
 
 // Failed dice si algún punto falló.
@@ -57,7 +59,7 @@ func (r *CheckReport) add(ok bool, pass, fail string) {
 // vez no cambiaría nada y que el canje de un token real funcione. Devuelve el informe aunque haya fallos; el
 // error es para lo que impide auditar.
 func (s *BootstrapService) Check(ctx context.Context, environment string) (CheckReport, error) {
-	setup, err := s.open(ctx, environment)
+	setup, err := s.open(ctx, environment, nil)
 	if err != nil {
 		return CheckReport{}, err
 	}
@@ -76,7 +78,7 @@ func (s *BootstrapService) Check(ctx context.Context, environment string) (Check
 	report.add(sameTarget,
 		"La sesión de la nube apunta al destino de la conexión",
 		"La sesión de la nube apunta a otro destino que la conexión: no se puede auditar lo que hay en la nube. "+
-			"Cambia de cuenta o de suscripción y repite")
+			"Apunta la sesión de la nube al destino de la conexión y repite")
 	if sameTarget {
 		s.checkCloud(ctx, setup, environment, &report)
 	}
@@ -124,7 +126,8 @@ func (s *BootstrapService) checkCloud(ctx context.Context, setup *cloudSetup, en
 	// El nombre corto sale del nombre del proyecto en vexconfig.yaml, que es el que el portal conoce.
 	slug := ProjectSlug(setup.project.Data().Name(), projectID)
 	preview, err := provider.Preview(ctx, BootstrapRequest{
-		Account: setup.account, Bootstrap: setup.bootstrap, Name: BootstrapOperationName(slug, environment),
+		Account: setup.account, Bootstrap: setup.bootstrap,
+		Name:      BootstrapOperationName(slug, environment, provider.OperationNameLimit()),
 		ProjectID: projectID, ProjectSlug: slug, Environment: environment, Region: region,
 	})
 	if err == nil {

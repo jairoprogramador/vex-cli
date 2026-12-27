@@ -34,12 +34,25 @@ type fakeBootstrapProvider struct {
 	outputs     ConnectionOutputs
 	applyErr    error
 	requests    []BootstrapRequest
+	// loginErr es lo que devuelve Login; si es nil, Login deja la sesión abierta.
+	loginErr error
 }
+
+// testOperationNameLimit es el límite de la nube inventada de las pruebas.
+const testOperationNameLimit = 64
 
 func (f *fakeBootstrapProvider) Account(context.Context) (CloudAccount, error) {
 	*f.log = append(*f.log, "account")
 	return f.account, f.accountErr
 }
+func (f *fakeBootstrapProvider) Login(context.Context) error {
+	*f.log = append(*f.log, "login")
+	if f.loginErr == nil {
+		f.accountErr = nil
+	}
+	return f.loginErr
+}
+func (f *fakeBootstrapProvider) OperationNameLimit() int { return testOperationNameLimit }
 func (f *fakeBootstrapProvider) Region(requested string, current *ConnectionOutputs) (string, error) {
 	if requested == "" && current != nil {
 		requested = current.Params["region"]
@@ -198,7 +211,7 @@ func connectionOutputs() ConnectionOutputs {
 
 func newBootstrapRig(t *testing.T, opts ...projectOption) *bootstrapRig {
 	t.Helper()
-	project := newProject(t, append([]projectOption{withCloud(t, "", proVos.CredentialsPortal)}, opts...)...)
+	project := newProject(t, opts...)
 	id, err := proVos.NewProjectID(testProjectID)
 	require.NoError(t, err)
 	project.WithID(id)
@@ -328,6 +341,28 @@ func TestBootstrap_NoSeFiaDeLoQueDevuelveElPortal(t *testing.T) {
 	}
 }
 
+func TestBootstrap_SinSesionOfreceAbrirlaYSigue(t *testing.T) {
+	r := newBootstrapRig(t)
+	r.provider.accountErr = &NoCloudSessionError{Cloud: "Nube", Command: "nube login"}
+
+	plan, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand", Region: "sur",
+		OfferLogin: func(string) (bool, error) { return true, nil }})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"validate", "account", "login", "account"}, r.log[:4])
+	assert.Equal(t, "la llave de nube", plan.Terms.Trust, "el plan lleva las palabras de la nube del pipeline")
+}
+
+func TestCheck_SinSesionNoPreguntaNada(t *testing.T) {
+	r := newCheckRig(t)
+	r.provider.accountErr = &NoCloudSessionError{Cloud: "Nube", Command: "nube login"}
+
+	_, err := r.service.Check(context.Background(), "sand")
+
+	assert.ErrorContains(t, err, "Ejecuta `nube login`")
+	assert.NotContains(t, r.log, "login")
+}
+
 func TestBootstrap_LoQueImpideEmpezar(t *testing.T) {
 	t.Run("la plantilla rompe una regla estática: no se abre nada", func(t *testing.T) {
 		r := newBootstrapRig(t)
@@ -349,6 +384,50 @@ func TestBootstrap_LoQueImpideEmpezar(t *testing.T) {
 		assert.ErrorContains(t, err, "nube login")
 		assert.NotContains(t, r.log, "create")
 	})
+	t.Run("sin sesión y sin nadie a quien preguntar: dice qué ejecutar y no abre nada", func(t *testing.T) {
+		r := newBootstrapRig(t)
+		r.provider.accountErr = &NoCloudSessionError{Cloud: "Nube", Command: "nube login"}
+
+		_, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand", Region: "sur"})
+
+		assert.ErrorContains(t, err, "Ejecuta `nube login`")
+		assert.NotContains(t, r.log, "login")
+		assert.NotContains(t, r.log, "create")
+	})
+	t.Run("sin sesión y la persona no quiere abrirla", func(t *testing.T) {
+		r := newBootstrapRig(t)
+		r.provider.accountErr = &NoCloudSessionError{Cloud: "Nube", Command: "nube login"}
+		var offered string
+
+		_, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand", Region: "sur",
+			OfferLogin: func(command string) (bool, error) { offered = command; return false, nil }})
+
+		assert.Equal(t, "nube login", offered)
+		var missing *NoCloudSessionError
+		require.ErrorAs(t, err, &missing)
+		assert.NotContains(t, r.log, "login")
+		assert.NotContains(t, r.log, "create")
+	})
+	t.Run("el inicio de sesión falla", func(t *testing.T) {
+		r := newBootstrapRig(t)
+		r.provider.accountErr = &NoCloudSessionError{Cloud: "Nube", Command: "nube login"}
+		r.provider.loginErr = errors.New("la persona cerró el navegador")
+
+		_, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand", Region: "sur",
+			OfferLogin: func(string) (bool, error) { return true, nil }})
+
+		assert.ErrorContains(t, err, "cerró el navegador")
+		assert.NotContains(t, r.log, "create")
+	})
+	t.Run("otro error de la sesión no ofrece iniciar sesión", func(t *testing.T) {
+		r := newBootstrapRig(t)
+		r.provider.accountErr = errors.New("falta la herramienta de la nube")
+
+		_, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand", Region: "sur",
+			OfferLogin: func(string) (bool, error) { t.Fatal("no debe preguntar"); return false, nil }})
+
+		assert.ErrorContains(t, err, "falta la herramienta")
+	})
 	t.Run("sin región la primera vez", func(t *testing.T) {
 		r := newBootstrapRig(t)
 
@@ -357,13 +436,14 @@ func TestBootstrap_LoQueImpideEmpezar(t *testing.T) {
 		assert.ErrorContains(t, err, "indica la región")
 		assert.NotContains(t, r.log, "create")
 	})
-	t.Run("el proyecto no usa el portal", func(t *testing.T) {
-		r := newBootstrapRig(t, withCloud(t, "", proVos.CredentialsEnv))
+	t.Run("el pipeline no trae bootstrap", func(t *testing.T) {
+		r := newBootstrapRig(t)
+		r.bootstraps.err = errors.New("el pipeline no declara bootstrap/<nube>/bootstrap.yaml")
 
-		_, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand"})
+		_, err := r.service.Plan(context.Background(), BootstrapOptions{Environment: "sand", Region: "sur"})
 
-		require.ErrorIs(t, err, ErrBootstrapNeedsPortal)
-		assert.Zero(t, r.login.ensures)
+		assert.ErrorContains(t, err, "el pipeline no declara bootstrap")
+		assert.NotContains(t, r.log, "create")
 	})
 	t.Run("binario sin emisor", func(t *testing.T) {
 		r := newBootstrapRig(t)
@@ -547,7 +627,7 @@ func TestBootstrap_LoQueDetieneLaAplicacion(t *testing.T) {
 
 		require.ErrorIs(t, err, ErrBootstrapChanged)
 		assert.Empty(t, r.log)
-		assert.Equal(t, "/cache/pipe.git|nube", r.bootstraps.reads[len(r.bootstraps.reads)-1], "se vuelve a leer la misma carpeta")
+		assert.Equal(t, "/cache/pipe.git", r.bootstraps.reads[len(r.bootstraps.reads)-1], "se vuelve a leer el mismo pipeline")
 	})
 	t.Run("no se puede dejar constancia", func(t *testing.T) {
 		r := newBootstrapRig(t)

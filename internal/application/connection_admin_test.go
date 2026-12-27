@@ -33,7 +33,7 @@ func TestNombresCompartidosConElBackend(t *testing.T) {
 			slug := ProjectSlug(c.Name, c.ProjectID)
 			assert.Equal(t, c.Slug, slug)
 			// El backend no acota el nombre (no lo usa: solo lo documenta); la nube admite 64 caracteres.
-			assert.Equal(t, c.Deployment, BootstrapOperationName(slug, c.Env))
+			assert.Equal(t, c.Deployment, BootstrapOperationName(slug, c.Env, 64))
 			subject, err := ConnectionSubject(c.ProjectID, c.Env, c.ConnectionID)
 			require.NoError(t, err)
 			assert.Equal(t, c.Subject, subject)
@@ -80,26 +80,30 @@ func TestConnectionRejectedError_DiceQueHacer(t *testing.T) {
 
 func TestBootstrapOperationName_AcotaSinPerderLaIdentidadDelAmbiente(t *testing.T) {
 	const slug = "servicio-x-y-deadbe"
+	const limit = 64
 	long := strings.Repeat("a", 40)
 
 	t.Run("lo que cabe no cambia", func(t *testing.T) {
-		exact := strings.Repeat("e", maxOperationName-len("vex-bootstrap-"+slug+"-"))
-		assert.Equal(t, "vex-bootstrap-"+slug+"-"+exact, BootstrapOperationName(slug, exact))
-		assert.Equal(t, "vex-bootstrap-"+slug+"-sand", BootstrapOperationName(slug, "sand"))
+		exact := strings.Repeat("e", limit-len("vex-bootstrap-"+slug+"-"))
+		assert.Equal(t, "vex-bootstrap-"+slug+"-"+exact, BootstrapOperationName(slug, exact, limit))
+		assert.Equal(t, "vex-bootstrap-"+slug+"-sand", BootstrapOperationName(slug, "sand", limit))
 	})
 	t.Run("lo que no cabe queda en el límite y es estable", func(t *testing.T) {
-		name := BootstrapOperationName(slug, long)
-		assert.Len(t, name, maxOperationName)
-		assert.Equal(t, name, BootstrapOperationName(slug, long), "bootstrap, --check y disconnect derivan el mismo")
+		name := BootstrapOperationName(slug, long, limit)
+		assert.Len(t, name, limit)
+		assert.Equal(t, name, BootstrapOperationName(slug, long, limit), "bootstrap, --check y disconnect derivan el mismo")
 		assert.True(t, strings.HasPrefix(name, "vex-bootstrap-"+slug+"-aaaa"))
 		assert.Regexp(t, `-[0-9a-f]{6}$`, name)
 	})
 	t.Run("dos ambientes largos que empiezan igual no chocan", func(t *testing.T) {
-		assert.NotEqual(t, BootstrapOperationName(slug, long+"-uno"), BootstrapOperationName(slug, long+"-dos"))
+		assert.NotEqual(t, BootstrapOperationName(slug, long+"-uno", limit), BootstrapOperationName(slug, long+"-dos", limit))
 	})
 	t.Run("el recorte no deja guiones dobles", func(t *testing.T) {
-		name := BootstrapOperationName(slug, strings.Repeat("a", 23)+"-"+strings.Repeat("b", 30))
+		name := BootstrapOperationName(slug, strings.Repeat("a", 23)+"-"+strings.Repeat("b", 30), limit)
 		assert.NotContains(t, name, "--")
-		assert.LessOrEqual(t, len(name), maxOperationName)
+		assert.LessOrEqual(t, len(name), limit)
+	})
+	t.Run("el límite lo pone la nube", func(t *testing.T) {
+		assert.Len(t, BootstrapOperationName(slug, strings.Repeat("a", 200), 128), 128)
 	})
 }

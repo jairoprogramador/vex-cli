@@ -30,6 +30,46 @@ type CloudAdapter interface {
 	// de vex sobre lo que el bootstrap dejó. Solo los usan `vex bootstrap` y `vex disconnect`.
 	Bootstrap() BootstrapProvider
 	Trust() TrustProvider
+	// Session entrega a los pasos de nube la sesión que la persona tiene abierta en este equipo. La usa la
+	// ejecución sin sesión de vex.
+	Session() SessionProvider
+	// Terms son las palabras de esta nube para lo que vex enseña en pantalla.
+	Terms() CloudTerms
+}
+
+// CloudTerms son las palabras con las que una nube nombra lo que vex enseña en pantalla. Van en minúscula y listas
+// para ir en mitad de una frase. Un campo vacío se lee con su palabra neutra: sirve cuando aún no se sabe con qué
+// nube se habla.
+type CloudTerms struct {
+	// Account es sobre qué se aplica el bootstrap ("suscripción").
+	Account string
+	// Trust es lo que vex crea para que la nube acepte sus tokens, con artículo ("la credencial federada «x»").
+	Trust string
+	// Scope es el ámbito que un permiso corriente no rebasa, con artículo ("un grupo de recursos").
+	Scope string
+	// TokenLifetime es cuánto vale un token de la nube ya canjeado ("alrededor de una hora").
+	TokenLifetime string
+}
+
+var neutralCloudTerms = CloudTerms{
+	Account:       "cuenta de nube",
+	Trust:         "la confianza de vex",
+	Scope:         "el ámbito del proyecto",
+	TokenLifetime: "el tiempo que fije la nube",
+}
+
+// OrNeutral completa con la palabra neutra cada término que la nube no dio.
+func (t CloudTerms) OrNeutral() CloudTerms {
+	fill := func(value *string, neutral string) {
+		if *value == "" {
+			*value = neutral
+		}
+	}
+	fill(&t.Account, neutralCloudTerms.Account)
+	fill(&t.Trust, neutralCloudTerms.Trust)
+	fill(&t.Scope, neutralCloudTerms.Scope)
+	fill(&t.TokenLifetime, neutralCloudTerms.TokenLifetime)
+	return t
 }
 
 // WorkloadContract traduce una conexión a lo que ve el contenedor de un paso.
@@ -95,12 +135,6 @@ func (r CloudAdapters) Lookup(id ContractID) (CloudAdapter, error) {
 	}
 	slices.Sort(supported)
 	return nil, &UnsupportedContractError{Required: id, Supported: supported}
-}
-
-// Supports dice si esta versión de vex sabe usar el contrato. La comparación es exacta.
-func (r CloudAdapters) Supports(contract string) bool {
-	_, ok := r[ContractID(contract)]
-	return ok
 }
 
 // ErrorCatalogs son los catálogos de errores de los adaptadores que traen uno, en orden de contrato.

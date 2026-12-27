@@ -1,6 +1,6 @@
 # Contrato para autores de plantillas
 
-Este documento es para quien escribe o mantiene un pipeline que usa las credenciales del portal (`cloud.credentials: portal`). Dice qué tiene que traer el pipeline, qué le pasa `vex`, qué espera de vuelta y qué reglas no se pueden saltar. El contrato de hoy es `azure/v1`.
+Este documento es para quien escribe o mantiene un pipeline que trae bootstrap de nube (`bootstrap/<nube>/`), cuyos pasos reciben credenciales de `vex`. Dice qué tiene que traer el pipeline, qué le pasa `vex`, qué espera de vuelta y qué reglas no se pueden saltar. El contrato de hoy es `azure/v1`.
 
 El principio: **`vex` no decide qué permisos se configuran; obedece al bootstrap del pipeline, y quien lo acepta responde de lo que concede.** Lo único que es de `vex` es la confianza: la credencial federada `vex-oidc`.
 

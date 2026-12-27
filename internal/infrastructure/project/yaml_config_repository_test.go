@@ -11,7 +11,9 @@ import (
 	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 )
 
-func TestSavePreservesModeAndWritesNewID(t *testing.T) {
+// Un vexconfig.yaml antiguo puede traer "mode": ya no existe (local o remoto lo decide la sesión de vex) y al
+// guardar desaparece.
+func TestSaveWritesNewIDAndDropsMode(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -47,15 +49,15 @@ func TestSavePreservesModeAndWritesNewID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), "mode: remote") {
-		t.Fatalf("mode se perdió:\n%s", got)
+	if strings.Contains(string(got), "mode:") {
+		t.Fatalf("mode ya no se escribe:\n%s", got)
 	}
 	if !strings.Contains(string(got), "9d8d4777-5707-43b3-a636-d6f8433b7a34") {
 		t.Fatalf("el id nuevo no se guardó:\n%s", got)
 	}
 }
 
-const configWithCloud = `project:
+const configWithoutMode = `project:
   id: 9d8d4777-5707-43b3-a636-d6f8433b7a34
   name: demo
   team: t
@@ -67,28 +69,33 @@ pipeline:
   ref: main
 runtime:
   image: local/runtime:v1
-cloud:
-  provider: azure
-  credentials: portal
 `
 
-func TestLoadSaveLoadConservaCloudYMode(t *testing.T) {
+// Un vexconfig.yaml con el bloque cloud no se carga: el error dice que se borre.
+func TestLoadRechazaElBloqueCloud(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	text := configWithoutMode + "cloud:\n  provider: azure\n  credentials: portal\n"
+	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := NewYAMLProjectRepository(dir).Load()
+
+	if err == nil || !strings.Contains(err.Error(), `bloque "cloud"`) || !strings.Contains(err.Error(), "bórralo") {
+		t.Fatalf("se esperaba el aviso de borrar el bloque cloud, got %v", err)
+	}
+}
+
+func TestLoadSaveLoadToleraUnModeAntiguo(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name     string
-		mode     string
-		wantMode bool
-	}{
-		{name: "con mode", mode: "mode: remote\n", wantMode: true},
-		{name: "sin mode"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
+	for name, mode := range map[string]string{"con mode": "mode: remote\n", "sin mode": ""} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			path := filepath.Join(dir, configFileName)
-			if err := os.WriteFile(path, []byte(configWithCloud+c.mode), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(configWithoutMode+mode), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			repo := NewYAMLProjectRepository(dir)
@@ -100,26 +107,16 @@ func TestLoadSaveLoadConservaCloudYMode(t *testing.T) {
 			if err := repo.Save(loaded); err != nil {
 				t.Fatalf("Save: %v", err)
 			}
-			reloaded, err := repo.Load()
-			if err != nil {
+			if _, err := repo.Load(); err != nil {
 				t.Fatalf("Load tras Save: %v", err)
 			}
 
-			if reloaded.Cloud() != loaded.Cloud() || reloaded.Cloud().Provider() != "azure" || !reloaded.Cloud().IsPortal() {
-				t.Fatalf("cloud cambió: antes %+v, después %+v", loaded.Cloud(), reloaded.Cloud())
-			}
 			got, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(got), "cloud:\n    provider: azure\n    credentials: portal\n") {
-				t.Fatalf("cloud se perdió:\n%s", got)
-			}
-			if strings.Contains(string(got), "mode:") != c.wantMode {
-				t.Fatalf("mode: se esperaba presente=%v:\n%s", c.wantMode, got)
-			}
-			if c.wantMode && !strings.Contains(string(got), "mode: remote") {
-				t.Fatalf("mode cambió:\n%s", got)
+			if strings.Contains(string(got), "cloud:") || strings.Contains(string(got), "mode:") {
+				t.Fatalf("no deben escribirse ni cloud ni mode:\n%s", got)
 			}
 		})
 	}

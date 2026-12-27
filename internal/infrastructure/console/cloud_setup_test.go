@@ -10,9 +10,14 @@ import (
 	"github.com/jairoprogramador/vex/internal/application"
 )
 
+// azureTerms son las palabras que da el adaptador de Azure; las vistas no las llevan escritas.
+var azureTerms = application.CloudTerms{
+	Account: "suscripción", Trust: "la credencial federada «vex-oidc»", Scope: "un grupo de recursos", TokenLifetime: "alrededor de una hora",
+}
+
 func connectPlan() *application.BootstrapPlan {
 	return &application.BootstrapPlan{
-		Environment: "sand", Mode: application.BootstrapConnect, Contract: "azure/v1",
+		Environment: "sand", Mode: application.BootstrapConnect, Contract: "azure/v1", Terms: azureTerms,
 		Account: []application.LabeledValue{
 			{Label: "Cuenta de Azure", Value: "ana@ejemplo.com"}, {Label: "Suscripción", Value: "Pruebas (2222)"},
 		},
@@ -150,6 +155,38 @@ func TestViews_CheckReport(t *testing.T) {
 	views.CheckReport(report)
 	assert.Contains(t, out.String(), failMark+" Falta la credencial")
 	assert.Contains(t, out.String(), "La conexión no está como vex la dejó. No se cambió nada.")
+}
+
+// Las vistas no nombran a ninguna nube: lo que es de una nube lo dicen sus términos.
+func TestViews_ConOtraNubeNoHablanDeAzure(t *testing.T) {
+	terms := application.CloudTerms{Account: "cuenta de AWS", Trust: "el rol «vex»", Scope: "una pila", TokenLifetime: "hasta doce horas"}
+	azureWords := []string{"suscripci", "vex-oidc", "credencial federada", "grupo de recursos", "una hora"}
+
+	views, out := newTestViews()
+	plan := connectPlan()
+	plan.Terms, plan.Contract, plan.Account, plan.IsOwner = terms, "aws/v1", nil, false
+	plan.Mode = application.BootstrapReconnect
+	plan.Preview = application.BootstrapPreview{Declared: []application.PlannedGrant{{Identity: "rol", Role: "admin", Scope: "todo", Elevated: true, Reason: "control"}}}
+	views.BootstrapPlan(plan)
+	views.DisconnectWarning(&application.DisconnectPlan{Environment: "sand", Status: "active", Terms: terms})
+	text := out.String()
+	for _, want := range []string{
+		"le da acceso a tu cuenta de AWS.", "vex crea el rol «vex» sobre la identidad", "alcanzan más que una pila",
+		"vex retira el rol «vex» de la identidad", "hasta que venza (hasta doce horas)",
+	} {
+		assert.Contains(t, text, want)
+	}
+	for _, word := range azureWords {
+		assert.NotContains(t, text, word)
+	}
+
+	// Sin saber aún la nube (conexión que no llegó a activarse), palabras neutras.
+	views, out = newTestViews()
+	views.DisconnectWarning(&application.DisconnectPlan{Environment: "sand", Status: "pending"})
+	assert.Contains(t, out.String(), "vex retira la confianza de vex de la identidad")
+	for _, word := range azureWords {
+		assert.NotContains(t, out.String(), word)
+	}
 }
 
 func TestViews_Disconnect(t *testing.T) {

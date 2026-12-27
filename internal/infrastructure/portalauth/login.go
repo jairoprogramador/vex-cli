@@ -8,7 +8,7 @@ import (
 
 // Login is the single place where the CLI signs the user in. Every command
 // that needs a portal session (`vex login`, the remote executor and the
-// local executor with `cloud.credentials: portal`) goes through it, so
+// local executor whose pipeline ships a cloud bootstrap) goes through it, so
 // they all share the same device flow, the same browser rule (only the
 // portal's own origin is opened automatically) and the same token store.
 //

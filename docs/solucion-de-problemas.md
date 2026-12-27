@@ -12,14 +12,20 @@
 | `No se pudo ejecutar el motor en el contenedor` | Comprueba que Docker esté en ejecución y que la imagen exista. |
 | `La imagen trae un vexd que no habla esta versión del protocolo` | Actualiza la imagen runtime: su `vexd` es anterior al protocolo JSON-RPC. |
 
-## Credenciales de nube (`cloud.credentials: portal`)
+## Credenciales de nube (pipelines con `bootstrap/<nube>/`)
 
 | Mensaje | Qué hacer |
 | :--- | :--- |
 | ``No hay conexión de nube activa para '<amb>'. Ejecuta `vex bootstrap <amb>` `` | El ambiente todavía no tiene conexión (o está a medio crear). Ejecuta el comando que indica. |
 | ``El bootstrap del pipeline cambió: ejecuta `vex bootstrap <amb>` `` | La carpeta `bootstrap/<nube>/` del pipeline no es la que se aceptó al crear la conexión (o el pipeline pide otro contrato). Revisa el cambio y vuelve a aceptarlo con ese comando. |
-| `el pipeline no declara bootstrap/<nube>/bootstrap.yaml` | El pipeline no está preparado para las credenciales del portal. Usa `credentials: env` o un pipeline que traiga su bootstrap. |
-| `cloud.provider es "x" pero el pipeline solo trae bootstrap/y/` | Corrige `cloud.provider` en `vexconfig.yaml` o quítalo. |
+| `el pipeline no declara bootstrap/<nube>/bootstrap.yaml` | El pipeline no trae bootstrap de nube: `vex bootstrap` no tiene nada que aplicar. Usa un pipeline que lo traiga. |
+| `El bootstrap de '<amb>' no está aplicado en la suscripción …` | Sin sesión de vex, `vex` busca en tu suscripción activa lo que dejó `vex bootstrap`. Si nadie lo aplicó: `vex bootstrap <amb>` (quien tenga permisos). Si se aplicó en otra suscripción: `az account set --subscription <id>` y repite. |
+| `tu cuenta de Azure no puede leer el despliegue …` | Pide a quien administra la suscripción el rol `Reader` sobre ella. |
+| `vex-azure-login: az login falló con la sesión de Azure de tu equipo` | El paso no está en `cloud_steps` del bootstrap, tu sesión de `az` venció (`az login`) o la imagen de runtime trae una CLI de Azure que no admite esta forma de iniciar sesión. `vex` avisa en la terminal de lo que no pudo entregar. |
+| `Un paso pidió un token de Azure para "…" y vex no lo entrega` | El paso usa un servicio de Azure que no está entre los permitidos. Es un aviso para decidir si se añade; el comando que lo pidió falla. |
+| `no encuentro el puente de Docker (docker0)` | En Linux, la sesión de la nube se entrega por el puente por defecto de Docker. Con Docker sin privilegios aún no funciona: usa una sesión de vex. |
+| `vex disconnect corta la conexión de vex con tu nube y no has iniciado sesión en vex` | Sin sesión de vex no hay conexión que cortar. Si el ambiente se conectó con una sesión de vex: `vex login` y repite. |
+| `vexconfig.yaml trae un bloque "cloud"` | Borra el bloque `cloud`: la nube y las credenciales las decide el pipeline. |
 | `este pipeline requiere el contrato de nube "…"` | Tu versión de `vex` no conoce ese contrato: actualiza `vex`. |
 | `La ejecución se detuvo en el paso «…»: tu sesión de vex venció o fue revocada` | `vex login` y vuelve a ejecutar. |
 | `La ejecución se detuvo en el paso «…»: la conexión de nube de '<amb>' ya no está activa` | Alguien desconectó el ambiente. ``vex bootstrap <amb>`` la vuelve a crear. |
@@ -79,16 +85,15 @@ Cada error de nube, portal, bootstrap y cadena de suministro tiene un código qu
 | `catalogo_no_disponible` | No hay red ni copia verificada del catálogo. | Revisa la conexión. Una plantilla de `vex` no se usa sin compararla con su catálogo. |
 | `catalogo_copia_antigua` | No se pudo descargar el catálogo y la copia verificada de este equipo tiene más de 7 días. | No se usó: una copia tan antigua puede ocultar una plantilla retirada. Revisa la conexión y repite. |
 | `catalogo_copia_incompleta` | Hay una copia guardada del catálogo pero falta, o está dañada, su marca de fecha (`pipelines.json.meta`): no se puede comprobar que el catálogo no retrocede. | No se usó. Si no la tocaste tú, revisa quién escribe en `~/.vex`. Para empezar de cero borra `~/.vex/pipelines.json`, `~/.vex/pipelines.json.sigstore.json` y `~/.vex/pipelines.json.meta`. |
-| `plantilla_no_coincide` | El bootstrap del pipeline no es el que publica el catálogo firmado para ese commit. | No se aplicó ni ejecutó nada. `vex arq` vuelve a la plantilla del catálogo. Si no cambiaste nada, avisa: puede ser una manipulación. |
-| `imagen_sin_firma` | `runtime.image` no tiene firma de `vex`. | No se entregaron credenciales. Usa una imagen oficial (`vex arq`) o un Dockerfile propio. |
+| `plantilla_no_coincide` | El bootstrap del pipeline no es el que publica el catálogo firmado para ese commit. | No se aplicó ni ejecutó nada. Pon en `pipeline.ref` un commit que publique el catálogo. Si no cambiaste nada, avisa: puede ser una manipulación. |
+| `imagen_sin_firma` | `runtime.image` no tiene firma de `vex`. | No se entregaron credenciales. Usa una imagen oficial de `vex` o un Dockerfile propio. |
 | `imagen_otra_identidad` | La imagen está firmada, pero no por el workflow oficial. | No se entregaron credenciales. Si es tuya, constrúyela con un Dockerfile en `runtime.image`. |
-| `imagen_digest_movido` | El tag ya no apunta al digest fijado en `vexconfig.yaml`. | No se entregaron credenciales. Un tag de versión no cambia: revisa el release o toma la del catálogo con `vex arq`. |
+| `imagen_digest_movido` | El tag ya no apunta al digest fijado en `vexconfig.yaml`. | No se entregaron credenciales. Un tag de versión no cambia: revisa el release y fija en `runtime.image` el digest que publica. |
 | `imagen_registro` | No se pudo consultar el registro para verificar la firma. | Revisa la red y `docker login` si el registro es privado. Sin verificar no se ejecuta. |
 | `contrato_no_soportado` | El pipeline pide un contrato de nube que tu `vex` no conoce. | Actualiza `vex` (`vex version`). |
-| `config_nube_invalida` | `runtime.run.envs` define variables reservadas con `credentials: portal`. | Quítalas, o usa `credentials: env`. |
+| `config_nube_invalida` | `runtime.run.envs` define variables reservadas y el pipeline trae bootstrap de nube. | Quita esas variables de `vexconfig.yaml`. |
 | `credenciales_portal_no_disponibles` | Tu compilación de `vex` no puede obtener credenciales del portal. | Instala una versión oficial. |
 | `nombre_invalido` | Un dato del proyecto o el ambiente tiene caracteres que el motor no admite. | Corrige el campo que indica el mensaje, o usa un ambiente de `vex envs`. |
-| `sin_credenciales_portal` | `vex bootstrap` en un proyecto sin `cloud.credentials: portal`. | Añade el bloque `cloud` a `vexconfig.yaml`. |
 | `emisor_no_configurado` | El binario no trae el emisor de tokens (compilación local). | Instala una versión oficial. |
 | `bootstrap_rechazado` | La plantilla rompe una regla S o V. | No se aplicó nada. Ver [Contrato para autores de plantillas](contrato-plantillas.md#reglas). |
 | `bootstrap_no_aceptado` | No se confirmó la vista previa (o no se tecleó el ambiente). | Vuelve a ejecutar `vex bootstrap <ambiente>`. |

@@ -9,8 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 )
 
 // stepSession es una sesión que distingue pasos, como la real: el «token» está presente solo mientras corre un
@@ -92,8 +90,8 @@ func finished(step string, status StepStatus) EngineEvent {
 
 func newStepHarness(t *testing.T, session *stepSession, events ...EngineEvent) (*harness, *scriptedEngine) {
 	t.Helper()
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal)))
-	WithPortalCredentials(&fakeCredentials{session: &session.fakeSession, stepAware: session})(h.executor)
+	h := newHarness(t, newProject(t)).withPipelineBootstrap()
+	WithCloudCredentials(&fakeCredentials{session: &session.fakeSession, stepAware: session})(h.executor)
 	engine := &scriptedEngine{fakeEngine: h.engine, session: session, events: events}
 	h.executor.engine = engine
 	return h, engine

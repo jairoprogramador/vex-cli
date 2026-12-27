@@ -177,8 +177,8 @@ func (w *Workspace) ResolveTrustedImage(ctx context.Context, project *aggregates
 }
 
 // resolveRunImage elige la imagen de un intento: verificada si va a recibir credenciales del portal.
-func resolveRunImage(ctx context.Context, w *Workspace, project *aggregates.Project, verifier ImageVerifier) (string, error) {
-	if project.Cloud().IsPortal() {
+func resolveRunImage(ctx context.Context, w *Workspace, project *aggregates.Project, verifier ImageVerifier, wantsCloud bool) (string, error) {
+	if wantsCloud {
 		return w.ResolveTrustedImage(ctx, project, verifier)
 	}
 	return w.ResolveImage(ctx, project)

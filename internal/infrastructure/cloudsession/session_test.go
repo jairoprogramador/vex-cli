@@ -26,6 +26,8 @@ func (a fakeAdapter) Contract() application.ContractID       { return "nube/v1" 
 func (a fakeAdapter) Workload() application.WorkloadContract { return a }
 func (fakeAdapter) Bootstrap() application.BootstrapProvider { return nil }
 func (fakeAdapter) Trust() application.TrustProvider         { return nil }
+func (fakeAdapter) Session() application.SessionProvider     { return nil }
+func (fakeAdapter) Terms() application.CloudTerms            { return application.CloudTerms{} }
 func (a fakeAdapter) ReservedEnvPrefixes() []string          { return []string{"NUBE_"} }
 func (a fakeAdapter) ExecutionContextKey(map[string]string) string {
 	return ""

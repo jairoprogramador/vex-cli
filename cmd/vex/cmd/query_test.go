@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
 )
 
 type fakeQueries struct {
@@ -56,13 +55,11 @@ func (f *fakeQueries) ListReleases(_ context.Context, environment string, limit 
 }
 
 // runCommand ejecuta el RunE de un subcomando con un servicio falso y devuelve lo que pintó y lo que dijo por stderr.
-func runCommand(t *testing.T, c *cobra.Command, fake *fakeQueries, mode config.ExecutionMode, args ...string) (stdout, stderr string, err error) {
+func runCommand(t *testing.T, c *cobra.Command, fake *fakeQueries, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	previousQueries, previousMode := newQueries, queryMode
-	built := false
-	newQueries = func() (queries, error) { built = true; return fake, nil }
-	queryMode = func() (config.ExecutionMode, error) { return mode, nil }
-	t.Cleanup(func() { newQueries, queryMode = previousQueries, previousMode })
+	previousQueries := newQueries
+	newQueries = func() (queries, error) { return fake, nil }
+	t.Cleanup(func() { newQueries = previousQueries })
 
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
@@ -73,9 +70,6 @@ func runCommand(t *testing.T, c *cobra.Command, fake *fakeQueries, mode config.E
 		return "", "", err
 	}
 	err = c.RunE(c, args)
-	if mode != config.ModeLocal {
-		assert.False(t, built, "en modo remoto ni se construye el servicio")
-	}
 	return out.String(), errOut.String(), err
 }
 
@@ -92,7 +86,7 @@ func TestLs_PintaLaListaYPideLosDiezUltimos(t *testing.T) {
 			Status: application.AttemptSucceeded, StartedAt: time.Now()},
 	}}}
 
-	stdout, _, err := runCommand(t, lsCmd, fake, config.ModeLocal, "sand")
+	stdout, _, err := runCommand(t, lsCmd, fake, "sand")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ListAttempts:sand"}, fake.calls)
@@ -106,13 +100,13 @@ func TestLs_LimiteYTodos(t *testing.T) {
 
 	resetListFlags(t, lsCmd)
 	require.NoError(t, lsCmd.Flags().Set("limit", "3"))
-	_, _, err := runCommand(t, lsCmd, fake, config.ModeLocal, "sand")
+	_, _, err := runCommand(t, lsCmd, fake, "sand")
 	require.NoError(t, err)
 	assert.Equal(t, 3, fake.lastLimit)
 
 	resetListFlags(t, lsCmd)
 	require.NoError(t, lsCmd.Flags().Set("all", "true"))
-	_, _, err = runCommand(t, lsCmd, fake, config.ModeLocal, "sand")
+	_, _, err = runCommand(t, lsCmd, fake, "sand")
 	require.NoError(t, err)
 	assert.Equal(t, 0, fake.lastLimit, "--all pide sin límite")
 	resetListFlags(t, lsCmd)
@@ -134,9 +128,9 @@ func TestComandosConAmbiente_ExigenElAmbienteYLoDicenConElUso(t *testing.T) {
 func TestShow_SinArgumentosUsaElUltimoYConArgumentoElIdPedido(t *testing.T) {
 	fake := &fakeQueries{}
 
-	_, _, err := runCommand(t, showCmd, fake, config.ModeLocal)
+	_, _, err := runCommand(t, showCmd, fake)
 	require.NoError(t, err)
-	_, _, err = runCommand(t, showCmd, fake, config.ModeLocal, "5ab306c")
+	_, _, err = runCommand(t, showCmd, fake, "5ab306c")
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"ShowAttempt:", "ShowAttempt:5ab306c"}, fake.calls)
@@ -146,12 +140,12 @@ func TestLog_FailedFiltraLosFallidos(t *testing.T) {
 	fake := &fakeQueries{}
 	t.Cleanup(func() { require.NoError(t, logCmd.Flags().Set("failed", "false")) })
 
-	_, _, err := runCommand(t, logCmd, fake, config.ModeLocal)
+	_, _, err := runCommand(t, logCmd, fake)
 	require.NoError(t, err)
 	assert.False(t, fake.lastFailed)
 
 	require.NoError(t, logCmd.Flags().Set("failed", "true"))
-	stdout, _, err := runCommand(t, logCmd, fake, config.ModeLocal, "5ab306c")
+	stdout, _, err := runCommand(t, logCmd, fake, "5ab306c")
 	require.NoError(t, err)
 	assert.True(t, fake.lastFailed)
 	assert.Contains(t, stdout, "salida de los comandos fallidos")
@@ -162,9 +156,9 @@ func TestDeploymentsYReleases(t *testing.T) {
 	resetListFlags(t, releasesCmd)
 	fake := &fakeQueries{}
 
-	out1, _, err := runCommand(t, deploymentsCmd, fake, config.ModeLocal, "prod")
+	out1, _, err := runCommand(t, deploymentsCmd, fake, "prod")
 	require.NoError(t, err)
-	out2, _, err := runCommand(t, releasesCmd, fake, config.ModeLocal, "prod")
+	out2, _, err := runCommand(t, releasesCmd, fake, "prod")
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"ListDeployments:prod", "ListReleases:prod"}, fake.calls)
@@ -172,21 +166,11 @@ func TestDeploymentsYReleases(t *testing.T) {
 	assert.Contains(t, out2, "prod: todavía no se ha lanzado nada")
 }
 
-func TestUnaConsultaEnModoRemotoExplicaQueHacer(t *testing.T) {
-	fake := &fakeQueries{}
-
-	_, _, err := runCommand(t, lsCmd, fake, config.ModeRemote, "sand")
-
-	require.ErrorIs(t, err, errQueryNeedsLocalMode)
-	assert.Contains(t, err.Error(), "vex config mode=local")
-	assert.Empty(t, fake.calls)
-}
-
 func TestUnErrorDelServicioSePintaAmigableYNoSeDuplica(t *testing.T) {
 	fake := &fakeQueries{err: &application.UnknownEnvironmentError{
 		Name: "sandd", Known: []string{"sand", "prod"}, Suggestion: "sand"}}
 
-	stdout, stderr, err := runCommand(t, lsCmd, fake, config.ModeLocal, "sandd")
+	stdout, stderr, err := runCommand(t, lsCmd, fake, "sandd")
 
 	require.Error(t, err)
 	assert.Empty(t, stdout)
@@ -198,7 +182,7 @@ func TestUnErrorDelServicioSePintaAmigableYNoSeDuplica(t *testing.T) {
 func TestUnErrorSinNadaQueAnadirNoImprimeNada(t *testing.T) {
 	fake := &fakeQueries{err: application.ErrAttemptFailed}
 
-	_, stderr, err := runCommand(t, showCmd, fake, config.ModeLocal)
+	_, stderr, err := runCommand(t, showCmd, fake)
 
 	require.True(t, errors.Is(err, application.ErrAttemptFailed))
 	assert.Empty(t, stderr)

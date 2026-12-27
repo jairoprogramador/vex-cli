@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -11,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
 	"github.com/jairoprogramador/vex/internal/infrastructure/console"
 	"github.com/jairoprogramador/vex/internal/infrastructure/factories"
 )
@@ -32,9 +30,6 @@ var newQueries = func() (queries, error) {
 	return factories.NewServiceFactory().BuildQueryService()
 }
 
-var errQueryNeedsLocalMode = errors.New(
-	"este comando consulta el motor local y estás en modo remoto\n→ Para usar el modo local: vex config mode=local")
-
 const defaultLimit = 10
 
 var (
@@ -43,21 +38,11 @@ var (
 	failedFlag bool
 )
 
-// queryMode es el modo con el que se resuelve un comando que habla con el motor; los tests lo reemplazan.
-var queryMode = func() (config.ExecutionMode, error) { return resolveMode("") }
-
-// runLocalCommand ejecuta un comando que habla con el motor local y pinta su respuesta: exige el modo local,
-// construye el servicio y deja que Ctrl+C lo cancele. Un error se muestra con su mensaje amigable.
+// runLocalCommand ejecuta un comando que habla con el motor local y pinta su respuesta: construye el servicio y
+// deja que Ctrl+C lo cancele. Un error se muestra con su mensaje amigable.
 func runLocalCommand[S any](
 	cmd *cobra.Command, build func() (S, error), run func(ctx context.Context, service S, views *console.Views) error,
 ) error {
-	mode, err := queryMode()
-	if err != nil {
-		return err
-	}
-	if mode != config.ModeLocal {
-		return errQueryNeedsLocalMode
-	}
 	service, err := build()
 	if err != nil {
 		return err

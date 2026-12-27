@@ -22,6 +22,11 @@ func (v *Views) field(label, value string) {
 
 // BootstrapPlan pinta lo que hay que revisar antes de aceptar un bootstrap.
 func (v *Views) BootstrapPlan(plan *application.BootstrapPlan) {
+	switch {
+	case plan.SessionOnly:
+		v.sessionBootstrapPlan(plan)
+		return
+	}
 	switch plan.Mode {
 	case application.BootstrapUpToDate:
 		v.printf("%s %s ya está conectado con el bootstrap de este pipeline: no hay nada que aplicar.\n", okMark, plan.Environment)
@@ -33,6 +38,7 @@ func (v *Views) BootstrapPlan(plan *application.BootstrapPlan) {
 		return
 	}
 
+	terms := plan.Terms.OrNeutral()
 	title := "Conectar"
 	if plan.Mode == application.BootstrapReconnect {
 		title = "Reconectar"
@@ -43,7 +49,7 @@ func (v *Views) BootstrapPlan(plan *application.BootstrapPlan) {
 	}
 	v.field("Proyecto", external(plan.ProjectName)+" ("+ownerLabel(plan.Owner)+")")
 	if !plan.IsOwner {
-		v.printf("  %s Este proyecto pertenece a otra persona: lo que aceptes le da acceso a tu suscripción.\n", warnMark)
+		v.printf("  %s Este proyecto pertenece a otra persona: lo que aceptes le da acceso a tu %s.\n", warnMark, terms.Account)
 	}
 	v.field("Pipeline", external(plan.PipelineURL)+" @ "+external(plan.PipelineCommit))
 	v.field("Bootstrap", "sha256 "+plan.Fingerprint)
@@ -65,7 +71,7 @@ func (v *Views) BootstrapPlan(plan *application.BootstrapPlan) {
 	}
 	if plan.Mode == application.BootstrapReconnect {
 		v.printf("\n%s RECONECTAR CORTA EL ACCESO DE %s HASTA QUE LA CONEXIÓN NUEVA SE VERIFIQUE.\n"+
-			"  Al aplicar, la confianza «vex-oidc» pasa de inmediato a la conexión nueva y la anterior deja de obtener\n"+
+			"  Al aplicar, la confianza de vex pasa de inmediato a la conexión nueva y la anterior deja de obtener\n"+
 			"  tokens: mientras dura la verificación (normalmente menos de un minuto; hasta cinco) los `vex run` de este\n"+
 			"  ambiente fallan. Si la verificación no pasa, siguen fallando hasta que `vex bootstrap %s` termine bien.\n"+
 			"  No lo hagas en mitad de un despliegue.\n", warnMark, strings.ToUpper(printable(plan.Environment)), printable(plan.Environment))
@@ -73,12 +79,56 @@ func (v *Views) BootstrapPlan(plan *application.BootstrapPlan) {
 
 	v.declaredGrants(plan.Preview.Declared)
 	v.previewChanges(plan.Preview.Changes)
-	v.printf("\nDespués de aplicar, vex crea la credencial federada «vex-oidc» sobre la identidad de despliegue: es lo\n" +
-		"único que vex añade por su cuenta. Quien acepta responde de todo lo que esta lista concede.\n")
+	v.printf("\nDespués de aplicar, vex crea %s sobre la identidad de despliegue: es lo\n"+
+		"único que vex añade por su cuenta. Quien acepta responde de todo lo que esta lista concede.\n", terms.Trust)
 	if elevated := plan.Preview.ElevatedGrants(); len(elevated) > 0 {
-		v.printf("\n%s %d permiso(s) resaltado(s): dan control sobre permisos, alcanzan más que un grupo de recursos, son para una\n"+
+		v.printf("\n%s %d permiso(s) resaltado(s): dan control sobre permisos, alcanzan más que %s, son para una\n"+
 			"  identidad o sobre algo que este bootstrap no crea, o no se pueden determinar sin desplegar. Acéptalos solo si\n"+
-			"  sabes por qué el pipeline los necesita.\n", highlightMark, len(elevated))
+			"  sabes por qué el pipeline los necesita.\n", highlightMark, len(elevated), terms.Scope)
+	}
+	if blind := plan.Preview.Unpreviewed(); len(blind) > 0 {
+		v.printf("\n%s %d recurso(s) sin vista previa: aceptar es aceptar a ciegas lo que pase con ellos.\n", highlightMark, len(blind))
+	}
+}
+
+// sessionBootstrapPlan pinta el bootstrap que se aplica solo con la sesión de la nube: no hay conexión de vex ni
+// confianza que crear.
+func (v *Views) sessionBootstrapPlan(plan *application.BootstrapPlan) {
+	if plan.Mode == application.BootstrapUpToDate {
+		v.printf("%s El bootstrap de %s ya está aplicado en tu nube: no hay nada que aplicar.\n", okMark, plan.Environment)
+		v.hint("vex run <paso> "+plan.Environment, "vex bootstrap "+plan.Environment+" --check   (lo audita)")
+		return
+	}
+	terms := plan.Terms.OrNeutral()
+	v.printf("Aplicar en tu nube el bootstrap de %s (contrato %s)\n\n", plan.Environment, plan.Contract)
+	for _, line := range plan.Account {
+		v.field(line.Label, line.Value)
+	}
+	v.field("Proyecto", external(plan.ProjectName))
+	v.field("Pipeline", external(plan.PipelineURL)+" @ "+external(plan.PipelineCommit))
+	v.field("Bootstrap", "sha256 "+plan.Fingerprint)
+	if plan.Origin == application.TemplateSigned {
+		v.field("Plantilla", "es la que publica el catálogo firmado de vex para este commit")
+	}
+	v.field("Región", plan.Region)
+	v.field("Pasos de nube", strings.Join(plan.CloudSteps, ", "))
+	if len(plan.Providers) > 0 {
+		v.field("Servicios", strings.Join(plan.Providers, ", "))
+	}
+	if plan.Origin != application.TemplateSigned {
+		v.printf("\n%s PLANTILLA SIN FIRMA DE VEX: LA REVISAS TÚ.\n"+
+			"  El catálogo firmado de vex no respalda este pipeline en este commit. Nadie más revisó lo que su bootstrap\n"+
+			"  concede: lee la lista de abajo entera antes de aceptar.\n", warnMark)
+	}
+
+	v.declaredGrants(plan.Preview.Declared)
+	v.previewChanges(plan.Preview.Changes)
+	v.printf("\nNo has iniciado sesión en vex: vex no crea ninguna confianza ni guarda nada de esto. Los pasos de nube\n"+
+		"correrán con la sesión de cada persona, con los permisos que le dé quien administra la %s.\n", terms.Account)
+	if elevated := plan.Preview.ElevatedGrants(); len(elevated) > 0 {
+		v.printf("\n%s %d permiso(s) resaltado(s): dan control sobre permisos, alcanzan más que %s, son para una\n"+
+			"  identidad o sobre algo que este bootstrap no crea, o no se pueden determinar sin desplegar. Acéptalos solo si\n"+
+			"  sabes por qué el pipeline los necesita.\n", highlightMark, len(elevated), terms.Scope)
 	}
 	if blind := plan.Preview.Unpreviewed(); len(blind) > 0 {
 		v.printf("\n%s %d recurso(s) sin vista previa: aceptar es aceptar a ciegas lo que pase con ellos.\n", highlightMark, len(blind))
@@ -169,13 +219,23 @@ func (v *Views) previewChanges(changes []application.PlannedChange) {
 
 // BootstrapDone confirma que el ambiente quedó conectado.
 func (v *Views) BootstrapDone(result application.BootstrapResult) {
+	if result.SessionOnly {
+		v.printf("%s Bootstrap de %s aplicado (%s). Quien ejecute los pasos necesita sesión y permisos en la nube.\n",
+			okMark, result.Environment, elapsed(result.Elapsed))
+		v.hint("vex run <paso> "+result.Environment, "vex bootstrap "+result.Environment+" --check")
+		return
+	}
 	v.printf("%s Conexión de %s activa y verificada (%s).\n", okMark, result.Environment, elapsed(result.Elapsed))
 	v.hint("vex run <paso> "+result.Environment, "vex bootstrap "+result.Environment+" --check")
 }
 
 // CheckReport pinta la auditoría punto por punto.
 func (v *Views) CheckReport(report application.CheckReport) {
-	v.printf("Auditoría de la conexión de %s (%s)\n", report.Environment, report.Contract)
+	subject, broken := "la conexión", "La conexión no está como vex la dejó."
+	if report.SessionOnly {
+		subject, broken = "el bootstrap", "Lo que hay en la nube no es lo que deja el bootstrap."
+	}
+	v.printf("Auditoría de %s de %s (%s)\n", subject, report.Environment, report.Contract)
 	for _, line := range report.Account {
 		v.field(line.Label, line.Value)
 	}
@@ -186,7 +246,7 @@ func (v *Views) CheckReport(report application.CheckReport) {
 		v.printf("%s %s\n", marks[item.Status], printable(item.Text))
 	}
 	if report.Failed() {
-		v.printf("\nLa conexión no está como vex la dejó. No se cambió nada.\n")
+		v.printf("\n%s No se cambió nada.\n", broken)
 		return
 	}
 	v.printf("\nTodo en orden. No se cambió nada.\n")
@@ -196,10 +256,11 @@ func (v *Views) CheckReport(report application.CheckReport) {
 func (v *Views) DisconnectWarning(plan *application.DisconnectPlan) {
 	v.printf("Vas a desconectar la nube de %s (conexión %s).\n", plan.Environment, printable(plan.Status))
 	v.printf("  1. vex revoca la conexión en el portal: deja de emitir tokens para este ambiente.\n")
-	v.printf("  2. vex borra su credencial federada de la identidad de despliegue, con tu sesión de la nube.\n")
+	terms := plan.Terms.OrNeutral()
+	v.printf("  2. vex retira %s de la identidad de despliegue, con tu sesión de la nube.\n", terms.Trust)
 	v.printf("  3. No se borra ningún recurso ni permiso: al final verás los comandos para hacerlo tú.\n")
-	v.printf("  Ojo: el corte no es instantáneo. Un token ya emitido vale hasta 10 minutos, y un token de la nube ya\n" +
-		"  canjeado con él, hasta que venza (alrededor de una hora).\n")
+	v.printf("  Ojo: el corte no es instantáneo. Un token ya emitido vale hasta 10 minutos, y un token de la nube ya\n"+
+		"  canjeado con él, hasta que venza (%s).\n", terms.TokenLifetime)
 }
 
 // Disconnected pinta hasta dónde llegó la desconexión y lo que queda en manos de la persona.

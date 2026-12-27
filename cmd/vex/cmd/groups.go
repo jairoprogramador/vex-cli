@@ -17,13 +17,13 @@ const (
 // groupOf asigna cada comando a su grupo por nombre. Está centralizado aquí a propósito: los comandos nuevos se
 // añaden en un solo sitio y la ayuda sigue ordenada.
 var groupOf = map[string]string{
-	"init": groupStart, "arq": groupStart,
-	"run": groupRun, "check": groupRun,
+	"init": groupStart,
+	"run":  groupRun, "check": groupRun,
 	"ls": groupQuery, "show": groupQuery, "log": groupQuery, "why": groupQuery,
 	"deployments": groupQuery, "releases": groupQuery, "envs": groupQuery, "steps": groupQuery,
 	"rollback": groupRelease, "release": groupRelease, "protect": groupRelease, "unprotect": groupRelease,
-	"abandon": groupRelease,
-	"config":  groupConfig, "mode": groupConfig, "version": groupConfig,
+	"abandon":   groupRelease,
+	"version":   groupConfig,
 	"bootstrap": groupCloud, "disconnect": groupCloud,
 	"login": groupRemote, "logout": groupRemote, "whoami": groupRemote, "cancel": groupRemote,
 }

@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	app "github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
 	arqPor "github.com/jairoprogramador/vex/internal/domain/architecture/ports"
 	proPor "github.com/jairoprogramador/vex/internal/domain/project/ports"
 	"github.com/jairoprogramador/vex/internal/infrastructure/architecture"
@@ -44,19 +44,18 @@ type ServiceFactory interface {
 	// BuildRunner retorna el orquestador de deploy seleccionado según mode.
 	// Es el punto de entrada usado por el root command para el flujo
 	// `vex <step> [env]`.
-	BuildRunner(mode config.ExecutionMode, follow, preflight bool) (app.Runner, error)
+	BuildRunner(preflight bool) (app.Runner, error)
 	BuildLocalExecutor(preflight bool) (*app.LocalExecutorService, error)
 	BuildQueryService() (*app.QueryService, error)
 	BuildPipelineService() (*app.PipelineService, error)
 	BuildDiagnosisService() (*app.DiagnosisService, error)
 	BuildAbandonService() (*app.AbandonService, error)
 	BuildRollbackService() (*app.RollbackService, error)
-	BuildBootstrapService() (*app.BootstrapService, error)
+	BuildBootstrapService() (app.Bootstrapper, error)
 	BuildDisconnectService() (*app.DisconnectService, error)
 	BuildReleaseService() (*app.ReleaseService, error)
 	BuildRemoteExecutor(follow bool) (*app.RemoteExecutorService, error)
 	BuildInitialize() (*app.InitializeService, error)
-	BuildArchitecture() (*app.ArchitectureService, error)
 	BuildAuth() (*AuthDependencies, error)
 	BuildPortalClient() (*portalclient.PortalClient, error)
 }
@@ -77,25 +76,31 @@ func (f *serviceFactory) BuildInitialize() (*app.InitializeService, error) {
 		return nil, err
 	}
 
-	inputService := common.NewSurveyUserInputService()
-	versionService := project.NewHttpVersion()
-	levelRepository := architecture.NewCacheLevelRepository()
-	questionRepository := architecture.NewCacheQuestionRepository()
-	notify := console.NewPresenter(os.Stdout, os.Stderr)
-	gitInfo := git.NewShellGitInfo()
 	return app.NewInitializeService(
-		filepath.Base(projectPath), projectPath, projectRepository, inputService,
-		versionService, levelRepository, questionRepository, f.templateRepository(notify), gitInfo,
-		cloudAdapters(), notify), nil
+		filepath.Base(projectPath), projectPath, projectRepository, common.NewSurveyUserInputService(),
+		project.NewHttpVersion(), git.NewShellGitInfo()), nil
 }
 
-// BuildRunner elige entre el executor Docker local y el executor remoto
-// vía portal, basándose en el modo resuelto por el caller (root command).
-func (f *serviceFactory) BuildRunner(mode config.ExecutionMode, follow, preflight bool) (app.Runner, error) {
-	if mode == config.ModeRemote {
-		return f.BuildRemoteExecutor(follow)
-	}
+// BuildRunner construye quien ejecuta un paso. El contenedor corre siempre en este equipo; lo que decide la
+// sesión de vex es de quién es la identidad de nube (ver buildCloudKit).
+//
+// El ejecutor del portal (BuildRemoteExecutor) no se elige aquí: sus runners aún hablan con el motor anterior.
+func (f *serviceFactory) BuildRunner(preflight bool) (app.Runner, error) {
 	return f.BuildLocalExecutor(preflight)
+}
+
+// vexSessionActive dice si en este equipo hay una sesión de vex sin vencer. Es lo que decide con qué identidad
+// de nube se trabaja: con sesión, la que vex emite por OIDC; sin ella, la de la sesión de la nube de la persona.
+// No pregunta al portal: una sesión revocada se descubre al usarla.
+func vexSessionActive(store portalauth.TokenStore) (bool, error) {
+	token, err := store.Load()
+	switch {
+	case errors.Is(err, portalauth.ErrTokenNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("leer la sesión de vex: %w", err)
+	}
+	return !token.Expired(), nil
 }
 
 // localKit son las piezas que comparten todos los comandos que hablan con el motor local.
@@ -122,43 +127,76 @@ func CloudErrorHints() []app.ErrorHint {
 	return cloudAdapters().ErrorHints()
 }
 
-// cloudKit es lo que necesita quien ejecuta pasos de un proyecto con cloud.credentials: portal.
+// cloudKit es lo que necesita quien ejecuta pasos de un proyecto cuyo pipeline trae bootstrap de nube.
 type cloudKit struct {
-	credentials *cloudsession.Credentials
-	preparer    *app.CloudPreparer
+	credentials app.CloudCredentials
+	preparer    app.CloudPreparing
 	// verifier comprueba la firma de la imagen de runtime antes de que reciba credenciales.
 	verifier app.ImageVerifier
 }
 
-// buildCloudKit arma la fuente de credenciales del portal y su preparación. Construirlo no toca el portal ni
-// el llavero: sin cloud.credentials: portal nada de esto llega a usarse.
+// buildCloudKit arma la fuente de credenciales de nube y su preparación. Con sesión de vex, las credenciales las
+// emite vex (OIDC); sin ella, salen de la sesión que la persona tiene en la nube. Construirlo no toca el portal,
+// el llavero ni la nube: la elección se hace al primer uso, y si el pipeline no trae bootstrap de nube no se
+// llega a hacer.
 func (f *serviceFactory) buildCloudKit(kit *localKit, notify app.Notifier) (*cloudKit, error) {
 	tokenStore, err := portalauth.NewDefaultTokenStore()
 	if err != nil {
 		return nil, err
 	}
+	adapters := cloudAdapters()
+	preparer, credentials := app.NewLazyCloud(bootstrap.Reader{}, func() (app.CloudPreparing, app.CloudCredentials, error) {
+		withVex, err := vexSessionActive(tokenStore)
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case withVex:
+			preparer, credentials := vexCloud(kit, tokenStore, adapters, notify)
+			return preparer, credentials, nil
+		}
+		return app.NewSessionPreparer(bootstrap.Reader{}, adapters, notify).
+				WithTemplateCatalog(templateCatalog(notify)).WithLoginOffer(offerCloudLogin(notify)),
+			app.NewSessionCredentials(adapters, notify.Warn), nil
+	})
+	return &cloudKit{
+		credentials: credentials, preparer: preparer,
+		verifier: sigstore.NewImageVerifier(sigstoreDir(), sigstore.RemoteRegistry{}, !devBuild()),
+	}, nil
+}
+
+// vexCloud es el camino con sesión de vex: el portal dice qué conexión hay y emite los tokens.
+func vexCloud(
+	kit *localKit, tokenStore portalauth.TokenStore, adapters app.CloudAdapters, notify app.Notifier,
+) (app.CloudPreparing, app.CloudCredentials) {
 	backendURL := portalauth.BackendURL()
 	client := portalclient.NewPortalClient(backendURL, tokenStore, &http.Client{Timeout: 30 * time.Second})
 	portal := portalcloud.New(client)
-	adapters := cloudAdapters()
-
-	// La misma sesión que `vex login`: si no hay una válida, abre el navegador en el portal.
+	// La misma sesión que `vex login`: si el portal la rechaza, abre el navegador en el portal.
 	login := portalauth.Login{
 		Flow:   portalauth.CLIFlowConfig{Client: portalauth.NewDeviceFlowClient(backendURL), Store: tokenStore},
 		Notice: "🔐 Necesitas iniciar sesión en vex.",
 		Done:   "Sesión iniciada.",
 	}
-	// El directorio de credenciales va aparte del espacio de trabajo del motor.
-	credentialsDir := filepath.Join(kit.cacheDir, "credenciales")
-	return &cloudKit{
-		// Hoy el portal es a la vez la fuente de conexiones y la de tokens; en la ejecución remota la segunda
-		// será el runner.
-		credentials: cloudsession.NewCredentials(portal, portal, adapters, credentialsDir, notify.Warn),
-		preparer: app.NewCloudPreparer(
-			login, client, kit.projects, portal, bootstrap.Reader{}, adapters, docker.NewImagePuller(), notify,
-		).WithTemplateCatalog(templateCatalog(notify)).WithChangeApprover(portalChangeApprover()),
-		verifier: sigstore.NewImageVerifier(sigstoreDir(), sigstore.RemoteRegistry{}, !devBuild()),
-	}, nil
+	preparer := app.NewCloudPreparer(
+		login, client, kit.projects, portal, bootstrap.Reader{}, adapters, docker.NewImagePuller(), notify,
+	).WithTemplateCatalog(templateCatalog(notify)).WithChangeApprover(portalChangeApprover())
+	// El directorio de credenciales va aparte del espacio de trabajo del motor. Hoy el portal es a la vez la
+	// fuente de conexiones y la de tokens; en la ejecución remota la segunda será el runner.
+	credentials := cloudsession.NewCredentials(portal, portal, adapters, filepath.Join(kit.cacheDir, "credenciales"), notify.Warn)
+	return preparer, credentials
+}
+
+// offerCloudLogin abre el inicio de sesión de la nube sin preguntar cuando hay alguien delante de la terminal:
+// quien ejecuta un paso sin sesión de vex necesita la de la nube. Sin terminal no se abre nada y el error dice
+// qué comando ejecutar.
+func offerCloudLogin(notify app.Notifier) func(command string) (bool, error) {
+	return func(command string) (bool, error) {
+		if !console.NewConfirmer(os.Stdin, os.Stderr).Interactive() {
+			return false, nil
+		}
+		notify.Info(fmt.Sprintf("No hay una sesión de la nube en este equipo: se abre con `%s`.", command))
+		return true, nil
+	}
 }
 
 // buildLocalKit arma lo común del modo local: el proyecto, la imagen, los clones, el motor y la memoria. notify
@@ -226,7 +264,7 @@ func (f *serviceFactory) BuildLocalExecutor(preflight bool) (*app.LocalExecutorS
 	guard := app.NewPipelineGuard(kit.engine, kit.recents)
 	options := []app.LocalExecutorOption{
 		app.WithAttemptRecorder(kit.recents), app.WithErrorExplainer(guard),
-		app.WithPortalCredentials(cloud.credentials), app.WithCloudPreparer(cloud.preparer),
+		app.WithCloudCredentials(cloud.credentials), app.WithCloudPreparer(cloud.preparer),
 		app.WithImageVerifier(cloud.verifier),
 		app.WithTimingsFile(filepath.Join(kit.cacheDir, "tiempos.jsonl")),
 	}
@@ -297,7 +335,7 @@ func (f *serviceFactory) BuildRollbackService() (*app.RollbackService, error) {
 		return nil, err
 	}
 	return app.NewRollbackService(kit.workspace, kit.engine, presenter, kit.recents,
-		app.WithRollbackPortalCredentials(cloud.credentials), app.WithRollbackCloudPreparer(cloud.preparer),
+		app.WithRollbackCloudCredentials(cloud.credentials), app.WithRollbackCloudPreparer(cloud.preparer),
 		app.WithRollbackImageVerifier(cloud.verifier)), nil
 }
 
@@ -310,6 +348,8 @@ type cloudSetupKit struct {
 	admin     app.CloudConnectionAdmin
 	journal   app.BootstrapJournal
 	notify    app.Notifier
+	// withVex: hay sesión de vex en este equipo.
+	withVex bool
 }
 
 // adminTimeout cubre el tiempo que el portal dedica a verificar una conexión dentro de una sola llamada.
@@ -323,6 +363,10 @@ func (f *serviceFactory) buildCloudSetupKit() (*cloudSetupKit, error) {
 		return nil, err
 	}
 	tokenStore, err := portalauth.NewDefaultTokenStore()
+	if err != nil {
+		return nil, err
+	}
+	withVex, err := vexSessionActive(tokenStore)
 	if err != nil {
 		return nil, err
 	}
@@ -349,25 +393,34 @@ func (f *serviceFactory) buildCloudSetupKit() (*cloudSetupKit, error) {
 		// Junto al historial del motor: es constancia, no caché.
 		journal: journal.NewFile(filepath.Join(home, ".vex", "nube", "aceptaciones.jsonl")),
 		notify:  notify,
+		withVex: withVex,
 	}, nil
 }
 
 // BuildBootstrapService wires `vex bootstrap`: el bootstrap del pipeline, aplicado con la sesión de la nube de
-// quien lo ejecuta. El emisor de tokens es el del binario.
-func (f *serviceFactory) BuildBootstrapService() (*app.BootstrapService, error) {
+// quien lo ejecuta. Con sesión de vex además conecta la nube con vex (el emisor de tokens es el del binario); sin
+// ella solo aplica el bootstrap.
+func (f *serviceFactory) BuildBootstrapService() (app.Bootstrapper, error) {
 	kit, err := f.buildCloudSetupKit()
 	if err != nil {
 		return nil, err
+	}
+	if !kit.withVex {
+		return app.NewSessionBootstrapService(
+			kit.workspace, bootstrap.Reader{}, kit.adapters, templateCatalog(kit.notify), kit.journal, kit.notify), nil
 	}
 	return app.NewBootstrapService(kit.workspace, kit.preparer, bootstrap.Reader{}, kit.adapters, kit.admin,
 		kit.journal, kit.notify, portalauth.OIDCIssuer()), nil
 }
 
-// BuildDisconnectService wires `vex disconnect`.
+// BuildDisconnectService wires `vex disconnect`. Sin sesión de vex no hay conexión que cortar.
 func (f *serviceFactory) BuildDisconnectService() (*app.DisconnectService, error) {
 	kit, err := f.buildCloudSetupKit()
 	if err != nil {
 		return nil, err
+	}
+	if !kit.withVex {
+		return nil, app.ErrDisconnectNeedsVexSession
 	}
 	return app.NewDisconnectService(kit.workspace, kit.preparer, kit.adapters, kit.admin, kit.journal, kit.notify,
 		portalauth.OIDCIssuer()), nil
@@ -414,25 +467,6 @@ func (f *serviceFactory) BuildPortalClient() (*portalclient.PortalClient, error)
 	return portalclient.NewPortalClient(portalauth.BackendURL(), tokenStore, httpClient), nil
 }
 
-func (f *serviceFactory) BuildArchitecture() (*app.ArchitectureService, error) {
-	projectPath, err := f.getProjectPath()
-	if err != nil {
-		return nil, err
-	}
-	projectRepository, err := f.getProjectRepository(projectPath)
-	if err != nil {
-		return nil, err
-	}
-
-	questionRepository := architecture.NewCacheQuestionRepository()
-	levelRepository := architecture.NewCacheLevelRepository()
-	inputService := common.NewSurveyUserInputService()
-	return app.NewArchitectureService(
-		questionRepository, levelRepository,
-		f.templateRepository(console.NewPresenter(os.Stdout, os.Stderr)), projectRepository, inputService,
-		cloudAdapters()), nil
-}
-
 // BuildAuth wires the dependencies for the `vex` subcommands.
 func (f *serviceFactory) BuildAuth() (*AuthDependencies, error) {
 	tokenStore, err := portalauth.NewDefaultTokenStore()
@@ -470,7 +504,7 @@ var buildChannel = "release"
 func devBuild() bool { return buildChannel == "dev" }
 
 const (
-	// envOwnCatalog apunta `vex init` y `vex arq` a un catálogo propio, que no lleva la firma de vex.
+	// envOwnCatalog apunta vex a un catálogo propio de plantillas, que no lleva la firma de vex.
 	envOwnCatalog = "VEX_STORE_TEMPLATE"
 	// envUnsignedTemplates deja probar, solo en builds de desarrollo, plantillas de vex que el catálogo firmado
 	// aún no publica: se tratan como plantillas sin firma.
@@ -492,7 +526,7 @@ func officialCatalog() *architecture.CacheTemplateRepository {
 		sigstore.NewCatalogVerifier(sigstoreDir(), !devBuild()))
 }
 
-// templateRepository es de donde `vex init` y `vex arq` eligen plantilla: el catálogo firmado, o el propio de
+// templateRepository es el catálogo de plantillas: el firmado, o el propio de
 // quien define VEX_STORE_TEMPLATE, que se guarda aparte para no mezclarse nunca con el verificado.
 func (f *serviceFactory) templateRepository(notify app.Notifier) arqPor.TemplateRepository {
 	source := os.Getenv(envOwnCatalog)

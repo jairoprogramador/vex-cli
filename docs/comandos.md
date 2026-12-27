@@ -43,11 +43,11 @@ Los ids que aparecen en las tablas son los últimos 7 caracteres; en cualquier c
 
 ## Conectar la nube
 
-Solo para proyectos con `cloud: {credentials: portal}`. Detalle en [Configuración](configuracion.md#conectar-la-nube-vex-bootstrap).
+Para proyectos cuyo pipeline trae `bootstrap/<nube>/`. **Sin sesión de vex**, `vex bootstrap` solo aplica la plantilla con tu sesión de la nube y `--check` audita que siga aplicada; `--reconnect` y `vex disconnect` no aplican. Lo que describen las filas de abajo sobre la conexión, la credencial `vex-oidc` y el portal es el camino **con sesión de vex** (`vex login`). Detalle en [Configuración](configuracion.md#conectar-la-nube-vex-bootstrap).
 
 | Comando | Descripción |
 | :--- | :--- |
-| `vex bootstrap <ambiente> [--location <región>]` | Conecta la nube del ambiente con vex usando **tu** sesión de la nube (para Azure, `az login`): comprueba y aplica la plantilla `bootstrap/<nube>/` del pipeline, crea la credencial federada `vex-oidc` y espera a que el portal verifique la conexión. Muestra antes con qué cuenta, sobre qué suscripción, para qué proyecto, qué commit del pipeline y qué cambiaría; no aplica nada sin tu confirmación. Los permisos resaltados se aceptan **tecleando el nombre del ambiente**. Necesita una terminal interactiva: no hay `-y`. Volver a ejecutarlo retoma lo que quedó a medias. `--location` es obligatoria la primera vez. |
+| `vex bootstrap <ambiente> [--location <región>]` | Conecta la nube del ambiente con vex usando **tu** sesión de la nube (si no hay ninguna abierta, te ofrece abrirla; para Azure, con `az login`): comprueba y aplica la plantilla `bootstrap/<nube>/` del pipeline, crea la credencial federada `vex-oidc` y espera a que el portal verifique la conexión. Muestra antes con qué cuenta, sobre qué suscripción, para qué proyecto, qué commit del pipeline y qué cambiaría; no aplica nada sin tu confirmación. Los permisos resaltados se aceptan **tecleando el nombre del ambiente**. Necesita una terminal interactiva: no hay `-y`. Volver a ejecutarlo retoma lo que quedó a medias. `--location` es obligatoria la primera vez. |
 | `vex bootstrap <ambiente> --reconnect` | Rehace la conexión aunque el bootstrap del pipeline no haya cambiado (si cambió, `vex bootstrap <ambiente>` ya reconecta solo). **Corta el acceso del ambiente**: al aplicar, la confianza `vex-oidc` pasa de inmediato a la conexión nueva y la anterior deja de obtener tokens hasta que la nueva se verifique (hasta 5 minutos; si la verificación falla, hasta que `vex bootstrap <ambiente>` termine bien). |
 | `vex bootstrap <ambiente> --check` | **Solo lee.** Audita la conexión punto por punto: huella del bootstrap, que la identidad de despliegue solo confíe en vex, que `vex-oidc` tenga el emisor, el subject y la audiencia esperados, que la plantilla no traiga cambios pendientes y que el canje de un token funcione. Sale con código `1` si algo no está como vex lo dejó. No necesita terminal interactiva. |
 | `vex disconnect <ambiente>` | Revoca la conexión en el portal (si el portal no lo confirma, se detiene sin tocar la nube) y después borra `vex-oidc` con tu sesión de la nube. **No borra recursos ni permisos**: imprime los comandos para hacerlo tú. Si un bloqueo impide borrar la credencial, no lo quita: imprime los comandos exactos. Sale con `1` si la confianza sigue en la nube. Pide confirmación (`-y` para no preguntar). |
@@ -56,8 +56,7 @@ Solo para proyectos con `cloud: {credentials: portal}`. Detalle en [Configuraci�
 
 | Comando | Descripción |
 | :--- | :--- |
-| `vex init` | Inicializa el proyecto y genera `vexconfig.yaml` (`-y` para usar los valores por defecto). Toma la plantilla del [catálogo firmado](configuracion.md#catálogo-firmado-de-plantillas): escribe `pipeline.ref` con un commit, `runtime.image` con su digest y, si la plantilla declara un contrato de nube, el bloque `cloud`. |
-| `vex arq` | Vuelve a elegir plantilla con el cuestionario de arquitectura y actualiza `pipeline`, `runtime.image` y, sin pisar lo que hayas escrito, `cloud`. |
+| `vex init` | Inicializa el proyecto y genera `vexconfig.yaml` (`-y` para usar los valores por defecto). No elige pipeline: deja en `pipeline.url` un texto que dice qué poner, y tú lo reemplazas por la URL del repositorio del pipeline que usa tu equipo. Hasta entonces, los demás comandos se detienen diciéndolo. El archivo no lleva bloque `cloud`: la nube y las credenciales las dice el pipeline. |
 | `vex version` | Muestra la versión instalada. |
 
 ## Flags globales

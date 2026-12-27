@@ -1,6 +1,8 @@
 package mapper
 
 import (
+	"errors"
+
 	comVos "github.com/jairoprogramador/vex/internal/domain/common/vos"
 	"github.com/jairoprogramador/vex/internal/domain/project/aggregates"
 	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
@@ -68,6 +70,11 @@ func ToDomainRuntime(configDto dto.RuntimeDTO) (proVos.Runtime, error) {
 	return runtime, nil
 }
 
+// ErrCloudBlock: vexconfig.yaml trae el bloque cloud, que ya no existe. La nube y de dónde salen las credenciales
+// las dice el pipeline (su carpeta bootstrap/<nube>/), no el proyecto.
+var ErrCloudBlock = errors.New("vexconfig.yaml trae un bloque \"cloud\", que ya no se usa: bórralo. " +
+	"La nube y las credenciales las decide el pipeline")
+
 func ToDomain(configDto dto.FDConfigDTO) (*aggregates.Project, error) {
 
 	id, data, err := ToDomainProject(configDto.Project)
@@ -90,11 +97,7 @@ func ToDomain(configDto dto.FDConfigDTO) (*aggregates.Project, error) {
 		return nil, err
 	}
 	if configDto.Cloud != nil {
-		cloud, err := proVos.NewCloud(configDto.Cloud.Provider, configDto.Cloud.Credentials)
-		if err != nil {
-			return nil, err
-		}
-		project.SetCloud(cloud)
+		return nil, ErrCloudBlock
 	}
 	return project, nil
 }
@@ -159,9 +162,6 @@ func ToDto(config *aggregates.Project) dto.FDConfigDTO {
 		Project:  projectDto,
 		Pipeline: pipelineDto,
 		Runtime:  runtimeDto,
-	}
-	if cloud := config.Cloud(); !cloud.IsZero() {
-		fdConfig.Cloud = &dto.CloudDTO{Provider: cloud.Provider(), Credentials: cloud.Credentials()}
 	}
 	return fdConfig
 }

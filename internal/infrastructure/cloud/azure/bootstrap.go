@@ -60,6 +60,18 @@ func (b bootstrapper) Account(ctx context.Context) (application.CloudAccount, er
 	}, nil
 }
 
+// Login abre el inicio de sesión de `az` en la terminal de la persona.
+func (b bootstrapper) Login(ctx context.Context) error {
+	opener, ok := b.az.(sessionOpener)
+	if !ok {
+		return ErrNoSession
+	}
+	return opener.Login(ctx)
+}
+
+// OperationNameLimit es el largo máximo del nombre de un despliegue de Azure.
+func (bootstrapper) OperationNameLimit() int { return 64 }
+
 func named(name, id string) string {
 	if name = clean(name, 120); name == "" {
 		return id
@@ -212,13 +224,18 @@ func readOutputs(raw []byte, req application.BootstrapRequest) (application.Conn
 		return none, fmt.Errorf("el despliegue no terminó bien (estado %q)", clean(state, 40))
 	}
 	declared, _ := properties.obj("outputs")
+	// Quien lee un despliegue ya hecho no sabe la región: es la del propio despliegue.
+	region := req.Region
+	if region == "" {
+		region, _ = doc.str("location")
+	}
 
 	outputs := application.ConnectionOutputs{
 		ContractID: ContractV1,
 		Params: map[string]string{
 			"tenant_id":       req.Account.Target["tenant_id"],
 			"subscription_id": req.Account.Target["subscription_id"],
-			"location":        req.Region,
+			"location":        region,
 		},
 		Extras: map[string]string{},
 	}

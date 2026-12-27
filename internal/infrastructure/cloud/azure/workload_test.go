@@ -41,7 +41,7 @@ func TestAdapter_Contrato(t *testing.T) {
 	adapter := New()
 
 	assert.Equal(t, application.ContractID("azure/v1"), adapter.Contract())
-	assert.Equal(t, []string{"ARM_", "AZURE_", "VEX_AZURE_"}, adapter.Workload().ReservedEnvPrefixes())
+	assert.Equal(t, []string{"ARM_", "AZURE_", "VEX_AZURE_", "IDENTITY_", "IMDS_", "MSI_"}, adapter.Workload().ReservedEnvPrefixes())
 }
 
 func TestEnv_ElConjuntoExactoDeVariables(t *testing.T) {

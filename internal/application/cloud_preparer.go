@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 
+	comVos "github.com/jairoprogramador/vex/internal/domain/common/vos"
 	"github.com/jairoprogramador/vex/internal/domain/project/aggregates"
 	proPor "github.com/jairoprogramador/vex/internal/domain/project/ports"
 	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
@@ -34,37 +35,62 @@ type ProjectPortal interface {
 	SyncPipeline(ctx context.Context, pipelineID string) error
 }
 
-// CloudPlan es con qué nube va a correr un intento: la conexión activa, el bootstrap del pipeline con el que se
-// creó y el adaptador de su contrato. El valor cero es «sin portal»: las credenciales las pone el usuario.
+// CloudPlan es con qué nube va a correr un intento: la conexión activa (o, sin sesión de vex, lo que dejó el
+// bootstrap en la nube, sin id de conexión), el bootstrap del pipeline y el adaptador de su contrato. El valor
+// cero es «vex no da credenciales»: las pone el usuario.
 type CloudPlan struct {
 	Connection CloudConnectionInfo
 	Bootstrap  PipelineBootstrap
 	Adapter    CloudAdapter
 }
 
-// UsesPortal dice si el plan trae una conexión del portal.
-func (p CloudPlan) UsesPortal() bool { return p.Adapter != nil }
+// GivesCredentials dice si vex entrega credenciales de nube en este intento.
+func (p CloudPlan) GivesCredentials() bool { return p.Adapter != nil }
 
 // connection es la conexión para la sesión; nil si no hay plan.
 func (p CloudPlan) connection() *CloudConnectionInfo {
-	if !p.UsesPortal() {
+	if !p.GivesCredentials() {
 		return nil
 	}
 	return &p.Connection
 }
 
 // CloudExecutionContext identifica la conexión y su destino con una huella corta ("azure/v1:3f9a1c0d2b7e4a65").
-// Cambia si cambia la conexión (cada reconexión es otra) o el destino que define el adaptador; así el motor
-// nunca reutiliza un paso hecho contra otra suscripción. No lleva secretos ni identificadores completos. Vacío
-// sin portal: el motor no recibe el campo.
+// Cambia si cambia la conexión (cada reconexión es otra; con la sesión de la nube no hay ninguna) o el destino
+// que define el adaptador; así el motor nunca reutiliza un paso hecho contra otra suscripción ni con otra
+// identidad. No lleva secretos ni identificadores completos. Vacío si vex no da credenciales: el motor no recibe
+// el campo.
 func CloudExecutionContext(plan CloudPlan) string {
-	if !plan.UsesPortal() || plan.Connection.ConnectionID == "" || plan.Connection.Outputs == nil {
+	if !plan.GivesCredentials() || plan.Connection.Outputs == nil {
 		return ""
 	}
 	key := plan.Adapter.Workload().ExecutionContextKey(plan.Connection.Outputs.Params)
 	sum := sha256.Sum256([]byte(plan.Connection.ConnectionID + "\x00" + key))
 	return string(plan.Connection.Outputs.ContractID) + ":" + hex.EncodeToString(sum[:8])
 }
+
+// CloudPreparing es quien prepara un intento cuyas credenciales de nube da vex: con la sesión de vex
+// (*CloudPreparer) o solo con la sesión de la nube (*SessionPreparer).
+type CloudPreparing interface {
+	// begin empieza la preparación antes de clonar; lo que devuelve hay que cerrarlo siempre.
+	begin(ctx context.Context, project *aggregates.Project, timer *PhaseTimer) (cloudPreparation, error)
+	// reader lee el bootstrap del pipeline: es lo que dice si sus pasos reciben credenciales.
+	reader() BootstrapReader
+}
+
+// cloudPreparation es una preparación en curso. Ready se llama con el pipeline ya clonado.
+type cloudPreparation interface {
+	Ready(ctx context.Context, pipeline Source, environment string) (CloudPlan, error)
+	Close()
+}
+
+// noPreparation es la de un intento al que vex no da credenciales: no prepara nada.
+type noPreparation struct{}
+
+func (noPreparation) Ready(context.Context, Source, string) (CloudPlan, error) {
+	return CloudPlan{}, nil
+}
+func (noPreparation) Close() {}
 
 // CloudPreparer hace lo que hay que hacer antes de un intento cuando las credenciales salen del portal, en dos
 // fases: Begin, antes de clonar (el portal puede corregir de qué pipeline se trata), y Ready, con el pipeline
@@ -110,6 +136,16 @@ func NewCloudPreparer(
 		login: login, portal: portal, projects: projects, conns: conns,
 		bootstraps: bootstraps, adapters: adapters, puller: puller, notify: notify,
 	}
+}
+
+func (p *CloudPreparer) reader() BootstrapReader { return p.bootstraps }
+
+func (p *CloudPreparer) begin(ctx context.Context, project *aggregates.Project, timer *PhaseTimer) (cloudPreparation, error) {
+	preparation, err := p.Begin(ctx, project, timer)
+	if err != nil {
+		return nil, err
+	}
+	return preparation, nil
 }
 
 // Preparation es una preparación en curso, entre Begin y Ready. Hay que cerrarla siempre.
@@ -207,7 +243,7 @@ func (p *CloudPreparer) relogin(ctx context.Context) error {
 // y exige que esté activa y que se haya creado con ese mismo bootstrap. Después espera a que la imagen esté.
 func (p *Preparation) Ready(ctx context.Context, pipeline Source, environment string) (CloudPlan, error) {
 	c := p.preparer
-	bootstrap, err := c.bootstraps.Read(pipeline.Path, p.project.Cloud().Provider())
+	bootstrap, err := c.bootstraps.Read(pipeline.Path)
 	if err != nil {
 		return CloudPlan{}, err
 	}
@@ -340,25 +376,60 @@ func (b *backgroundPull) stop() {
 	}
 }
 
-// beginCloud empieza la preparación si el proyecto usa el portal. Sin portal (o sin preparador) devuelve nil,
-// que es una preparación vacía: Close y readyCloud la aceptan.
-func beginCloud(ctx context.Context, preparer *CloudPreparer, project *aggregates.Project, timer *PhaseTimer) (*Preparation, error) {
-	if preparer == nil || !project.Cloud().IsPortal() {
-		return nil, nil
-	}
-	return preparer.Begin(ctx, project, timer)
+// earlyPipeline es el pipeline visto antes de hablar con el portal: es él quien dice si sus pasos necesitan
+// credenciales de nube. nil si no se miró (sin lector de bootstrap, esta ejecución no sabe dar credenciales).
+type earlyPipeline struct {
+	spec   comVos.Pipeline
+	source Source
+	// cloud: el pipeline trae bootstrap/<nube>/, así que sus pasos de nube reciben credenciales de vex.
+	cloud bool
 }
 
-// readyCloud termina la preparación y anuncia con qué conexión corre el intento. Sin preparación devuelve el
-// plan vacío.
-func readyCloud(
-	ctx context.Context, preparation *Preparation, pipeline Source, environment string, presenter ExecutionPresenter,
-) (CloudPlan, error) {
-	if preparation == nil {
-		return CloudPlan{}, nil
+// lookAtPipeline clona el pipeline y mira si trae bootstrap/<nube>/. El proyecto no dice nada de la nube: la
+// fuente de verdad es el pipeline.
+func lookAtPipeline(ctx context.Context, workspace *Workspace, bootstraps BootstrapReader, project *aggregates.Project) (*earlyPipeline, error) {
+	if bootstraps == nil {
+		return nil, nil
 	}
-	plan, err := preparation.Ready(ctx, pipeline, environment)
+	source, err := workspace.ClonePipeline(ctx, project)
 	if err != nil {
+		return nil, err
+	}
+	clouds, err := bootstraps.Clouds(source.Path)
+	if err != nil {
+		return nil, err
+	}
+	return &earlyPipeline{spec: project.Pipeline(), source: source, cloud: len(clouds) > 0}, nil
+}
+
+// wantsCloud dice si los pasos de nube del pipeline reciben credenciales de vex.
+func (e *earlyPipeline) wantsCloud() bool { return e != nil && e.cloud }
+
+// pipeline devuelve el pipeline del intento: el que ya se clonó, salvo que no se clonara ninguno o que el portal
+// haya corregido después de cuál se trata.
+func (e *earlyPipeline) pipeline(ctx context.Context, workspace *Workspace, project *aggregates.Project) (Source, error) {
+	if e != nil && project.Pipeline() == e.spec {
+		return e.source, nil
+	}
+	return workspace.ClonePipeline(ctx, project)
+}
+
+// beginCloud empieza la preparación si el pipeline pide credenciales de nube y hay quien las prepare. Si no,
+// devuelve una preparación vacía.
+func beginCloud(ctx context.Context, preparer CloudPreparing, project *aggregates.Project, timer *PhaseTimer, early *earlyPipeline) (cloudPreparation, error) {
+	if preparer == nil || !early.wantsCloud() {
+		return noPreparation{}, nil
+	}
+	return preparer.begin(ctx, project, timer)
+}
+
+// readyCloud termina la preparación y anuncia con qué nube corre el intento. Si vex no da credenciales devuelve
+// el plan vacío.
+func readyCloud(
+	ctx context.Context, preparation cloudPreparation, pipeline Source, environment string, presenter ExecutionPresenter,
+) (CloudPlan, error) {
+	plan, err := preparation.Ready(ctx, pipeline, environment)
+	if err != nil || !plan.GivesCredentials() {
 		return CloudPlan{}, err
 	}
 	presenter.CloudConnected(CloudNotice{

@@ -38,10 +38,12 @@ type RollbackService struct {
 	engine    rollbackEngine
 	presenter ExecutionPresenter
 	recents   *RecentsService
-	// portalCreds es la fuente de credenciales para cloud.credentials: portal; nil si no se inyectó.
-	portalCreds CloudCredentials
-	// preparer prepara los proyectos con cloud.credentials: portal; nil si no se inyectó.
-	preparer *CloudPreparer
+	// cloudCreds es la fuente de credenciales cuando el pipeline trae bootstrap de nube; nil si no se inyectó.
+	cloudCreds CloudCredentials
+	// preparer prepara los proyectos cuyo pipeline trae bootstrap de nube; nil si no se inyectó.
+	preparer CloudPreparing
+	// bootstraps mira si el pipeline trae bootstrap de nube: es lo que decide si sus pasos reciben credenciales.
+	bootstraps BootstrapReader
 	// verifier comprueba la firma de la imagen de runtime de esos proyectos.
 	verifier ImageVerifier
 }
@@ -49,14 +51,19 @@ type RollbackService struct {
 // RollbackOption personaliza el rollback.
 type RollbackOption func(*RollbackService)
 
-// WithRollbackPortalCredentials es WithPortalCredentials para el rollback.
-func WithRollbackPortalCredentials(credentials CloudCredentials) RollbackOption {
-	return func(s *RollbackService) { s.portalCreds = credentials }
+// WithRollbackCloudCredentials es WithCloudCredentials para el rollback.
+func WithRollbackCloudCredentials(credentials CloudCredentials) RollbackOption {
+	return func(s *RollbackService) { s.cloudCreds = credentials }
 }
 
 // WithRollbackCloudPreparer es WithCloudPreparer para el rollback.
-func WithRollbackCloudPreparer(preparer *CloudPreparer) RollbackOption {
-	return func(s *RollbackService) { s.preparer = preparer }
+func WithRollbackCloudPreparer(preparer CloudPreparing) RollbackOption {
+	return func(s *RollbackService) {
+		s.preparer = preparer
+		if preparer != nil {
+			s.bootstraps = preparer.reader()
+		}
+	}
 }
 
 // WithRollbackImageVerifier es WithImageVerifier para el rollback.
@@ -110,17 +117,23 @@ func (s *RollbackService) run(ctx context.Context, plan RollbackPlan) error {
 	if err := s.workspace.Metadata(project).Validate(); err != nil {
 		return err
 	}
-	if err := ValidateCloudConfig(project, proVos.NeutralReservedEnvPrefixes); err != nil {
-		return err
-	}
-	credentials, err := selectCredentials(project, s.portalCreds)
+	early, err := lookAtPipeline(ctx, s.workspace, s.bootstraps, project)
 	if err != nil {
 		return err
 	}
-	if project.Cloud().IsPortal() && plan.Environment == "" {
+	if early.wantsCloud() {
+		if err := ValidateCloudConfig(project, proVos.NeutralReservedEnvPrefixes); err != nil {
+			return err
+		}
+	}
+	credentials, err := selectCredentials(early.wantsCloud(), s.cloudCreds)
+	if err != nil {
+		return err
+	}
+	if early.wantsCloud() && plan.Environment == "" {
 		return ErrRollbackEnvironmentUnknown
 	}
-	preparation, err := beginCloud(ctx, s.preparer, project, nil)
+	preparation, err := beginCloud(ctx, s.preparer, project, nil, early)
 	if err != nil {
 		return err
 	}
@@ -134,11 +147,11 @@ func (s *RollbackService) run(ctx context.Context, plan RollbackPlan) error {
 	if err != nil {
 		return err
 	}
-	pipelineSource, err := s.workspace.ClonePipeline(ctx, project)
+	pipelineSource, err := early.pipeline(ctx, s.workspace, project)
 	if err != nil {
 		return err
 	}
-	image, err := resolveRunImage(ctx, s.workspace, project, s.verifier)
+	image, err := resolveRunImage(ctx, s.workspace, project, s.verifier, early.wantsCloud())
 	if err != nil {
 		return err
 	}

@@ -13,7 +13,6 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/jairoprogramador/vex/internal/domain/project/aggregates"
-	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 	"github.com/jairoprogramador/vex/internal/infrastructure/portalclient"
 )
 
@@ -22,12 +21,15 @@ type fakeCloudAdapter struct {
 	contract  ContractID
 	bootstrap BootstrapProvider
 	trust     TrustProvider
+	session   SessionProvider
 }
 
 func (a fakeCloudAdapter) Contract() ContractID         { return a.contract }
 func (a fakeCloudAdapter) Workload() WorkloadContract   { return a }
 func (a fakeCloudAdapter) Bootstrap() BootstrapProvider { return a.bootstrap }
 func (a fakeCloudAdapter) Trust() TrustProvider         { return a.trust }
+func (a fakeCloudAdapter) Session() SessionProvider     { return a.session }
+func (a fakeCloudAdapter) Terms() CloudTerms            { return CloudTerms{Trust: "la llave de nube"} }
 func (a fakeCloudAdapter) Env(ConnectionOutputs, string) (map[string]string, []string, error) {
 	return map[string]string{}, nil, nil
 }
@@ -90,10 +92,20 @@ type fakeBootstraps struct {
 	bootstrap PipelineBootstrap
 	err       error
 	reads     []string
+	// noBootstrap: el pipeline no trae carpeta bootstrap/.
+	noBootstrap bool
 }
 
-func (f *fakeBootstraps) Read(pipelineDir, provider string) (PipelineBootstrap, error) {
-	f.reads = append(f.reads, pipelineDir+"|"+provider)
+// Clouds dice que el pipeline trae el bootstrap que Read devolvería; ninguno si Read fallaría o noBootstrap.
+func (f *fakeBootstraps) Clouds(string) ([]string, error) {
+	if f.noBootstrap || f.bootstrap.Cloud == "" {
+		return nil, nil
+	}
+	return []string{f.bootstrap.Cloud}, nil
+}
+
+func (f *fakeBootstraps) Read(pipelineDir string) (PipelineBootstrap, error) {
+	f.reads = append(f.reads, pipelineDir)
 	return f.bootstrap, f.err
 }
 
@@ -153,7 +165,7 @@ type preparerRig struct {
 
 func newPreparerRig(t *testing.T, opts ...projectOption) *preparerRig {
 	t.Helper()
-	project := newProject(t, append([]projectOption{withCloud(t, "", proVos.CredentialsPortal)}, opts...)...)
+	project := newProject(t, opts...)
 	r := &preparerRig{
 		login: &fakeLogin{}, portal: &fakeProjectPortal{}, projects: &stubProjectRepo{loaded: project, existsBool: true},
 		conns: &fakeCloudConnections{info: activeCloudConnection()},
@@ -189,13 +201,13 @@ func TestCloudPreparer_ConexionActivaYCompatible(t *testing.T) {
 	plan, err := r.prepare(context.Background())
 
 	require.NoError(t, err)
-	assert.True(t, plan.UsesPortal())
+	assert.True(t, plan.GivesCredentials())
 	assert.Equal(t, r.conns.info, plan.Connection)
 	assert.Equal(t, []string{"supply", "deploy"}, plan.Bootstrap.Manifest.CloudSteps)
 	assert.Equal(t, ContractID("nube/v1"), plan.Adapter.Contract())
 	assert.Equal(t, 1, r.login.ensures)
 	assert.Equal(t, []string{"seed-id@sand"}, r.conns.calls, "una sola consulta de la conexión")
-	assert.Equal(t, []string{"/cache/pipe.git|"}, r.bootstraps.reads)
+	assert.Equal(t, []string{"/cache/pipe.git"}, r.bootstraps.reads)
 	assert.Equal(t, []string{"local/runtime:v1"}, r.puller.pulled(), "la imagen de registro se baja en segundo plano")
 	require.Len(t, r.notify.warnings, 1, "el ref del pipeline es una rama")
 	assert.Contains(t, r.notify.warnings[0], `"main"`)
@@ -252,13 +264,13 @@ func TestCloudPreparer_ElBootstrapDelPipelineCambio(t *testing.T) {
 
 func TestCloudPreparer_LoQueFallaAntesDeConsultarLaConexion(t *testing.T) {
 	t.Run("el bootstrap del pipeline no se puede leer", func(t *testing.T) {
-		r := newPreparerRig(t, withCloud(t, "aws", proVos.CredentialsPortal))
-		r.bootstraps.err = errors.New(`cloud.provider es "aws" pero el pipeline solo trae bootstrap/nube/`)
+		r := newPreparerRig(t)
+		r.bootstraps.err = errors.New("bootstrap/nube/bootstrap.yaml: falta contract")
 
 		_, err := r.prepare(context.Background())
 
-		assert.ErrorContains(t, err, "cloud.provider")
-		assert.Equal(t, []string{"/cache/pipe.git|aws"}, r.bootstraps.reads, "se lee la nube que declara el proyecto")
+		assert.ErrorContains(t, err, "falta contract")
+		assert.Equal(t, []string{"/cache/pipe.git"}, r.bootstraps.reads)
 		assert.Empty(t, r.conns.calls)
 	})
 	t.Run("contrato sin adaptador", func(t *testing.T) {
@@ -363,7 +375,6 @@ func TestCloudPreparer_AdoptaLoQueElPortalDiceDelProyecto(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "0123456789abcdef0123456789abcdef01234567", r.project.Pipeline().Ref(), "lo que se clone después es lo del portal")
 	assert.Equal(t, 1, r.projects.saveCalls, "vexconfig.yaml queda guardado")
-	assert.True(t, r.projects.saved.Cloud().IsPortal(), "el bloque cloud se conserva")
 	assert.Equal(t, []string{"pl-9"}, r.portal.synced)
 	assert.Equal(t, []string{"local/runtime:v1", "registro/runtime:v2"}, r.puller.pulled(),
 		"si el portal cambia la imagen, se baja la nueva")
@@ -484,7 +495,7 @@ func newPreparedHarness(t *testing.T, opts ...projectOption) (*harness, *prepare
 	h := newHarness(t, r.project)
 	r.preparer.notify = h.presenter
 	credentials := newFakeCredentials()
-	WithPortalCredentials(credentials)(h.executor)
+	WithCloudCredentials(credentials)(h.executor)
 	WithCloudPreparer(r.preparer)(h.executor)
 	return h, r, credentials
 }
@@ -538,8 +549,9 @@ func (c *countingInspector) Steps(context.Context, ContainerSpec, PipelineRef) (
 	return nil, nil
 }
 
-func TestLocalExecutor_SiNoSeAceptaElCambioDelPortalNoSeClonaNada(t *testing.T) {
+func TestLocalExecutor_SiNoSeAceptaElCambioDelPortalNoSeClonaLoQuePropone(t *testing.T) {
 	// M6: un portal comprometido no puede cambiar qué pipeline se clona y se ejecuta sin que alguien lo acepte.
+	// El pipeline de vexconfig.yaml sí se clona antes, para saber si pide credenciales de nube.
 	h, r, _ := newPreparedHarness(t)
 	r.accept = false
 	r.portal.responses = []portalclient.CreateOrGetProjectResponse{{
@@ -554,11 +566,11 @@ func TestLocalExecutor_SiNoSeAceptaElCambioDelPortalNoSeClonaNada(t *testing.T) 
 	require.ErrorIs(t, err, ErrPortalChangeNotAccepted)
 	assert.ErrorContains(t, err, "pipeline.url: https://github.com/local/pipe.git → https://github.com/atacante/pipe.git")
 	assert.Equal(t, []ProjectChange{{Field: "pipeline.url", Current: "https://github.com/local/pipe.git", Proposed: "https://github.com/atacante/pipe.git"}}, r.proposed)
-	assert.Empty(t, h.sources.calls, "no se clona nada")
+	assert.Equal(t, []string{"https://github.com/local/pipe.git@main"}, h.sources.calls, "solo el pipeline de vexconfig.yaml, nunca el propuesto")
 	assert.Zero(t, r.projects.saveCalls, "vexconfig.yaml no se toca")
 }
 
-func TestLocalExecutor_ElPortalCorrigeElPipelineAntesDeClonar(t *testing.T) {
+func TestLocalExecutor_ElPortalCorrigeElPipelineYSeUsaElCorregido(t *testing.T) {
 	h, r, _ := newPreparedHarness(t)
 	r.portal.responses = []portalclient.CreateOrGetProjectResponse{{
 		Authoritative: &portalclient.AuthoritativeData{
@@ -569,31 +581,62 @@ func TestLocalExecutor_ElPortalCorrigeElPipelineAntesDeClonar(t *testing.T) {
 
 	require.NoError(t, h.executor.Run(context.Background(), "deploy", "sand"))
 
-	assert.Equal(t, []string{"https://github.com/local/app.git@develop", "https://github.com/local/pipe.git@v2"}, h.sources.calls)
+	assert.Equal(t, []string{
+		"https://github.com/local/pipe.git@main", // para mirar si pide credenciales de nube
+		"https://github.com/local/app.git@develop", "https://github.com/local/pipe.git@v2",
+	}, h.sources.calls, "el intento corre con el pipeline que dice el portal")
 }
 
-func TestLocalExecutor_SinPortalNoSeTocaElPortalNiSeEnviaContexto(t *testing.T) {
-	for name, opts := range map[string][]projectOption{
-		"sin bloque cloud": nil,
-		"credentials: env": {withCloud(t, "azure", proVos.CredentialsEnv)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newPreparerRig(t)
-			h := newHarness(t, newProject(t, opts...))
-			WithCloudPreparer(r.preparer)(h.executor)
-			WithPortalCredentials(newFakeCredentials())(h.executor)
+func TestLocalExecutor_SinBootstrapNoSeTocaElPortalNiSeEnviaContexto(t *testing.T) {
+	r := newPreparerRig(t)
+	r.bootstraps.noBootstrap = true
+	h := newHarness(t, newProject(t))
+	WithCloudPreparer(r.preparer)(h.executor)
+	WithCloudCredentials(newFakeCredentials())(h.executor)
 
-			require.NoError(t, h.executor.Run(context.Background(), "test", "sand"))
+	require.NoError(t, h.executor.Run(context.Background(), "test", "sand"))
 
-			assert.Zero(t, r.login.ensures)
-			assert.Empty(t, r.portal.requests)
-			assert.Empty(t, r.conns.calls)
-			assert.Empty(t, r.bootstraps.reads)
-			assert.Empty(t, r.puller.pulled())
-			assert.Empty(t, h.engine.request.Context)
-			assert.Empty(t, h.presenter.clouds)
-		})
-	}
+	assert.Zero(t, r.login.ensures)
+	assert.Empty(t, r.portal.requests)
+	assert.Empty(t, r.conns.calls)
+	assert.Empty(t, r.bootstraps.reads)
+	assert.Empty(t, r.puller.pulled())
+	assert.Empty(t, h.engine.request.Context)
+	assert.Empty(t, h.presenter.clouds)
+}
+
+// El proyecto no dice nada de la nube: si el pipeline trae bootstrap, las credenciales salen del portal.
+func TestLocalExecutor_ElBootstrapDelPipelinePideElPortal(t *testing.T) {
+	r := newPreparerRig(t)
+	project := newProject(t)
+	h := newHarness(t, project)
+	credentials := newFakeCredentials()
+	WithCloudPreparer(r.preparer)(h.executor)
+	WithCloudCredentials(credentials)(h.executor)
+
+	require.NoError(t, h.executor.Run(context.Background(), "deploy", "sand"))
+
+	assert.Equal(t, 1, r.login.ensures)
+	assert.NotEmpty(t, r.conns.calls)
+	require.Len(t, credentials.requests, 1, "la sesión de nube es la del portal")
+	assert.NotEmpty(t, h.engine.request.Context)
+	assert.Equal(t, []string{"https://github.com/local/pipe.git@main", "https://github.com/local/app.git@develop"},
+		h.sources.calls, "el pipeline se clona una sola vez, antes de hablar con el portal")
+	assert.Zero(t, r.projects.saveCalls, "vexconfig.yaml no se toca")
+}
+
+// Una variable reservada choca cuando el pipeline trae bootstrap: el aviso dice qué quitar.
+func TestLocalExecutor_LasVariablesReservadasChocanConElBootstrap(t *testing.T) {
+	r := newPreparerRig(t)
+	h := newHarness(t, newProject(t, withEnv(t, "VEX_CLOUD_X", "1")))
+	WithCloudPreparer(r.preparer)(h.executor)
+	WithCloudCredentials(newFakeCredentials())(h.executor)
+
+	err := h.executor.Run(context.Background(), "deploy", "sand")
+
+	require.ErrorIs(t, err, ErrCloudConfig)
+	assert.ErrorContains(t, err, "Quita esas variables")
+	assert.Zero(t, r.login.ensures)
 }
 
 func TestLocalExecutor_GuardaLosTiempos(t *testing.T) {

@@ -88,7 +88,8 @@ type PlannedGrant struct {
 	Identity string `json:"identity"`
 	Role     string `json:"role"`
 	Scope    string `json:"scope"`
-	// Elevated: da control sobre permisos o alcanza más que un grupo de recursos, o no se pudo determinar que no.
+	// Elevated: da control sobre permisos o alcanza más que el ámbito corriente de la nube (CloudTerms.Scope), o no
+	// se pudo determinar que no.
 	// Aceptarlo exige confirmación escrita.
 	Elevated bool   `json:"elevated"`
 	Reason   string `json:"reason,omitempty"`
@@ -154,10 +155,27 @@ func (e *BootstrapRejectedError) Error() string {
 	return fmt.Sprintf("El bootstrap del pipeline no se puede aplicar (regla %s): %s", e.Rule, e.Detail)
 }
 
+// NoCloudSessionError: no hay una sesión de la nube en este equipo. Command es lo que la persona ejecutaría para
+// abrirla.
+type NoCloudSessionError struct {
+	Cloud   string
+	Command string
+}
+
+func (e *NoCloudSessionError) Error() string {
+	return fmt.Sprintf("no hay una sesión de %s en este equipo. Ejecuta `%s` y vuelve a intentarlo", e.Cloud, e.Command)
+}
+
 // BootstrapProvider aplica en una nube el bootstrap que trae el pipeline, con la sesión de quien lo acepta.
 type BootstrapProvider interface {
-	// Account detecta la sesión de la nube. Sin herramienta o sin sesión, el error dice qué ejecutar.
+	// Account detecta la sesión de la nube. Sin sesión devuelve *NoCloudSessionError; sin herramienta, un error que
+	// dice qué instalar.
 	Account(ctx context.Context) (CloudAccount, error)
+	// Login abre el inicio de sesión de la nube en la terminal de la persona (normalmente, en su navegador) y
+	// espera a que termine. La sesión queda en su equipo.
+	Login(ctx context.Context) error
+	// OperationNameLimit es lo más largo que la nube admite para el nombre de la operación del bootstrap.
+	OperationNameLimit() int
 	// Region decide dónde se aplica: la pedida, o la de la conexión que ya existe.
 	Region(requested string, current *ConnectionOutputs) (string, error)
 	// ValidateTemplate aplica las reglas estáticas, sin llamar a la nube.

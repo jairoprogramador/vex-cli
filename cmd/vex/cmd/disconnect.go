@@ -30,10 +30,12 @@ var disconnectYes bool
 var disconnectCmd = &cobra.Command{
 	Use:   "disconnect <ambiente>",
 	Short: "Desconecta la nube de un ambiente: revoca la conexión y retira la confianza de vex",
-	Long: `Corta la conexión de nube de un ambiente.
+	Long: `Corta la conexión de vex con la nube de un ambiente. Solo aplica si el ambiente se conectó con una sesión de
+vex (vex login + vex bootstrap); sin sesión de vex no hay conexión que cortar.
 
 Primero revoca la conexión en el portal, que deja de emitir tokens; si el portal no lo confirma, se detiene sin tocar
-la nube. Después, con tu sesión de la nube, borra la credencial federada «vex-oidc» de la identidad de despliegue.
+la nube. Después, con tu sesión de la nube, retira la confianza de vex de la identidad de despliegue (en Azure, la
+credencial federada «vex-oidc»).
 
 No borra recursos ni permisos: son de quien aplicó el bootstrap. Al final imprime los comandos para borrarlos tú. Si un
 bloqueo de la nube impide retirar la confianza, vex no lo quita: te dice qué comandos ejecutar.

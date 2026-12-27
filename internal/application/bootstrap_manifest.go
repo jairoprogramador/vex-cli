@@ -34,8 +34,10 @@ type PipelineBootstrap struct {
 
 // BootstrapReader lee el bootstrap de un pipeline clonado.
 type BootstrapReader interface {
-	// Read lee bootstrap/<provider>/; con provider "" exige que el pipeline traiga exactamente una nube.
-	Read(pipelineDir, provider string) (PipelineBootstrap, error)
+	// Read lee bootstrap/<nube>/; exige que el pipeline traiga exactamente una nube.
+	Read(pipelineDir string) (PipelineBootstrap, error)
+	// Clouds son las nubes para las que el pipeline trae bootstrap (bootstrap/<nube>/); vacío si no trae ninguno.
+	Clouds(pipelineDir string) ([]string, error)
 }
 
 // ErrBootstrapOutdated: la conexión se creó con otro bootstrap que el del pipeline que se va a ejecutar.

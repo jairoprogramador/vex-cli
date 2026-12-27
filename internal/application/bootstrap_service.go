@@ -12,8 +12,6 @@ import (
 
 // Errores de `vex bootstrap` que quien llama distingue.
 var (
-	// ErrBootstrapNeedsPortal: el proyecto no usa las credenciales del portal, así que no hay nada que conectar.
-	ErrBootstrapNeedsPortal = errors.New("este proyecto no usa las credenciales del portal")
 	// ErrBootstrapNotAccepted: se pidió aplicar sin la confirmación que el plan exige.
 	ErrBootstrapNotAccepted = errors.New("el bootstrap no se aceptó")
 	// ErrBootstrapChanged: el bootstrap del pipeline cambió entre la vista previa y la aplicación.
@@ -61,6 +59,9 @@ type BootstrapOptions struct {
 	Region string
 	// Reconnect rehace la conexión aunque el bootstrap no haya cambiado.
 	Reconnect bool
+	// OfferLogin pregunta, cuando no hay sesión de la nube, si se abre ahora con command. Sin él (o si responde
+	// que no) el comando se detiene diciendo qué ejecutar.
+	OfferLogin func(command string) (bool, error)
 }
 
 // BootstrapPlan es lo que la persona tiene que ver antes de aceptar: con qué cuenta, sobre qué proyecto, qué
@@ -68,7 +69,11 @@ type BootstrapOptions struct {
 type BootstrapPlan struct {
 	Environment string
 	Mode        BootstrapMode
+	// SessionOnly: el bootstrap se aplica solo con la sesión de la nube; vex no abre conexión ni crea confianza.
+	SessionOnly bool
 	Contract    ContractID
+	// Terms son las palabras de la nube para lo que se enseña.
+	Terms       CloudTerms
 	Account     []LabeledValue
 	ProjectName string
 	Owner       ProjectOwner
@@ -120,6 +125,8 @@ type Acceptance struct {
 
 // BootstrapResult es cómo quedó el ambiente.
 type BootstrapResult struct {
+	// SessionOnly: se aplicó solo con la sesión de la nube, sin conexión de vex.
+	SessionOnly  bool
 	Environment  string
 	ConnectionID string
 	Elapsed      time.Duration
@@ -195,9 +202,6 @@ func portalProject(ctx context.Context, workspace *Workspace, preparer *CloudPre
 	if err != nil {
 		return nil, nil, err
 	}
-	if !project.Cloud().IsPortal() {
-		return nil, nil, ErrBootstrapNeedsPortal
-	}
 	preparation, err := preparer.Begin(ctx, project, nil)
 	if err != nil {
 		return nil, nil, err
@@ -205,7 +209,28 @@ func portalProject(ctx context.Context, workspace *Workspace, preparer *CloudPre
 	return project, preparation, nil
 }
 
-func (s *BootstrapService) open(ctx context.Context, environment string) (*cloudSetup, error) {
+// cloudAccount detecta la sesión de la nube. Si no hay ninguna y offerLogin acepta, abre el inicio de sesión de la
+// nube y vuelve a mirar.
+func cloudAccount(ctx context.Context, provider BootstrapProvider, offerLogin func(string) (bool, error)) (CloudAccount, error) {
+	account, err := provider.Account(ctx)
+	var missing *NoCloudSessionError
+	if offerLogin == nil || !errors.As(err, &missing) {
+		return account, err
+	}
+	accepted, askErr := offerLogin(missing.Command)
+	if askErr != nil {
+		return CloudAccount{}, askErr
+	}
+	if !accepted {
+		return CloudAccount{}, err
+	}
+	if err := provider.Login(ctx); err != nil {
+		return CloudAccount{}, err
+	}
+	return provider.Account(ctx)
+}
+
+func (s *BootstrapService) open(ctx context.Context, environment string, offerLogin func(string) (bool, error)) (*cloudSetup, error) {
 	if s.issuer == "" {
 		return nil, ErrIssuerNotConfigured
 	}
@@ -219,7 +244,7 @@ func (s *BootstrapService) open(ctx context.Context, environment string) (*cloud
 	if err != nil {
 		return nil, err
 	}
-	bootstrap, err := s.bootstraps.Read(pipeline.Path, project.Cloud().Provider())
+	bootstrap, err := s.bootstraps.Read(pipeline.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +261,7 @@ func (s *BootstrapService) open(ctx context.Context, environment string) (*cloud
 	if err := adapter.Bootstrap().ValidateTemplate(bootstrap); err != nil {
 		return nil, err
 	}
-	account, err := adapter.Bootstrap().Account(ctx)
+	account, err := cloudAccount(ctx, adapter.Bootstrap(), offerLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -253,13 +278,14 @@ func (s *BootstrapService) open(ctx context.Context, environment string) (*cloud
 // Plan prepara el bootstrap de un ambiente hasta la vista previa. Abre (o retoma) la conexión en el portal y
 // registra los servicios que el manifiesto pide; no aplica la plantilla ni crea ninguna confianza.
 func (s *BootstrapService) Plan(ctx context.Context, opts BootstrapOptions) (*BootstrapPlan, error) {
-	setup, err := s.open(ctx, opts.Environment)
+	setup, err := s.open(ctx, opts.Environment, opts.OfferLogin)
 	if err != nil {
 		return nil, err
 	}
 	project, manifest := setup.project, setup.bootstrap.Manifest
 	plan := &BootstrapPlan{
 		Environment: opts.Environment, Mode: bootstrapMode(setup, opts), Contract: manifest.Contract,
+		Terms:   setup.adapter.Terms(),
 		Account: setup.account.Summary, ProjectName: project.Data().Name(),
 		PipelineURL: project.Pipeline().URL(), PipelineCommit: setup.pipeline.Commit,
 		Fingerprint: setup.bootstrap.Fingerprint, Origin: setup.origin,
@@ -287,7 +313,7 @@ func (s *BootstrapService) Plan(ctx context.Context, opts BootstrapOptions) (*Bo
 	}
 	plan.request = BootstrapRequest{
 		Account: setup.account, Bootstrap: setup.bootstrap,
-		Name:      BootstrapOperationName(created.Project.Slug, opts.Environment),
+		Name:      BootstrapOperationName(created.Project.Slug, opts.Environment, setup.adapter.Bootstrap().OperationNameLimit()),
 		ProjectID: project.ID().String(), ProjectSlug: created.Project.Slug,
 		Environment: opts.Environment, Region: plan.Region,
 	}
@@ -374,7 +400,7 @@ func (s *BootstrapService) Apply(ctx context.Context, plan *BootstrapPlan, accep
 		return result, err
 	}
 	// La huella se recalcula justo antes de aplicar: lo que se aplica es lo que se vio.
-	current, err := s.bootstraps.Read(plan.pipelineDir, plan.request.Bootstrap.Cloud)
+	current, err := s.bootstraps.Read(plan.pipelineDir)
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", ErrBootstrapChanged, err)
 	}

@@ -406,6 +406,29 @@ func TestCommandLine_QuedaListoParaPegar(t *testing.T) {
 	assert.Equal(t, `az x 'a b' 'it'\''s' '$(id)' ''`, commandLine("x", "a b", "it's", "$(id)", ""))
 }
 
+func TestAccount_SinSesionDiceComoAbrirla(t *testing.T) {
+	var missing *application.NoCloudSessionError
+	require.ErrorAs(t, ErrNoSession, &missing)
+	assert.Equal(t, "az login", missing.Command)
+	assert.EqualError(t, ErrNoSession, "no hay una sesión de Azure en este equipo. Ejecuta `az login` y vuelve a intentarlo")
+}
+
+func TestLogin_SinAzLoDice(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	require.ErrorIs(t, New().Bootstrap().Login(context.Background()), ErrNotInstalled)
+}
+
+// Un ejecutor que no sabe abrir sesión (los de prueba) no finge que lo hizo.
+func TestLogin_SinEjecutorQueAbraSesionNoLaDaPorAbierta(t *testing.T) {
+	require.ErrorIs(t, NewWithRunner(&fakeAz{}).Bootstrap().Login(context.Background()), ErrNoSession)
+}
+
+func TestAdapter_TerminosYLimiteSonLosDeAzure(t *testing.T) {
+	assert.Equal(t, "la credencial federada «vex-oidc»", New().Terms().Trust)
+	assert.Equal(t, 64, New().Bootstrap().OperationNameLimit())
+}
+
 func TestExecRunner_SinAzLoDice(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 

@@ -7,8 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	proVos "github.com/jairoprogramador/vex/internal/domain/project/vos"
 )
 
 // fakeCredentials es una fuente de credenciales que entrega siempre la misma sesión y anota cómo se usó.
@@ -64,24 +62,19 @@ func TestEnvCredentials_AbreUnaSesionVacia(t *testing.T) {
 func TestSelectCredentials(t *testing.T) {
 	portal := newFakeCredentials()
 
-	t.Run("sin bloque cloud usa env aunque haya fuente del portal", func(t *testing.T) {
-		got, err := selectCredentials(newProject(t), portal)
+	t.Run("el pipeline no pide el portal: env, aunque haya fuente del portal", func(t *testing.T) {
+		got, err := selectCredentials(false, portal)
 		require.NoError(t, err)
 		assert.Equal(t, envCredentials{}, got)
 	})
-	t.Run("credentials env usa env", func(t *testing.T) {
-		got, err := selectCredentials(newProject(t, withCloud(t, "azure", proVos.CredentialsEnv)), portal)
-		require.NoError(t, err)
-		assert.Equal(t, envCredentials{}, got)
-	})
-	t.Run("portal usa la fuente inyectada", func(t *testing.T) {
-		got, err := selectCredentials(newProject(t, withCloud(t, "", proVos.CredentialsPortal)), portal)
+	t.Run("el pipeline pide el portal: la fuente inyectada", func(t *testing.T) {
+		got, err := selectCredentials(true, portal)
 		require.NoError(t, err)
 		assert.Same(t, portal, got)
 	})
-	t.Run("portal sin fuente es un error", func(t *testing.T) {
-		_, err := selectCredentials(newProject(t, withCloud(t, "", proVos.CredentialsPortal)), nil)
-		assert.ErrorIs(t, err, ErrPortalCredentialsUnavailable)
+	t.Run("el pipeline pide el portal y no hay fuente: error", func(t *testing.T) {
+		_, err := selectCredentials(true, nil)
+		assert.ErrorIs(t, err, ErrCloudCredentialsUnavailable)
 	})
 }
 

@@ -24,7 +24,7 @@ var (
 	// ErrNotInstalled: no hay `az` en el PATH.
 	ErrNotInstalled = errors.New("no encuentro la CLI de Azure (az). Instálala: https://aka.ms/installazurecli")
 	// ErrNoSession: `az` no tiene una sesión iniciada.
-	ErrNoSession = errors.New("no hay una sesión de Azure en este equipo. Ejecuta `az login` y vuelve a intentarlo")
+	ErrNoSession error = &application.NoCloudSessionError{Cloud: "Azure", Command: "az login"}
 	// errOutputTooLarge: `az` devolvió más de lo que vex está dispuesto a leer.
 	errOutputTooLarge = errors.New("la CLI de Azure devolvió una salida demasiado grande")
 )
@@ -76,6 +76,31 @@ func (execRunner) Run(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, &CommandError{Command: commandLabel(args), Stderr: clean(redact(stderr.String()), maxErrorText)}
 	}
 	return stdout.Bytes(), nil
+}
+
+// sessionOpener es un ejecutor que además sabe abrir el inicio de sesión de `az`.
+type sessionOpener interface {
+	Login(ctx context.Context) error
+}
+
+// Login ejecuta `az login` en la terminal de la persona: abre su navegador y, si hay varias suscripciones, le deja
+// elegir. Lo que `az` escribe va a stderr; su salida estándar (la lista de suscripciones) no se pide.
+func (execRunner) Login(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "az", "login", "--output", "none")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 10 * time.Second
+
+	err := cmd.Run()
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return ErrNotInstalled
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		return errors.New("`az login` no terminó bien: no se inició la sesión de Azure")
+	}
+	return nil
 }
 
 // cappedBuffer guarda hasta limit bytes y descarta el resto, anotando que hubo más.

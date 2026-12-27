@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,16 +8,13 @@ import (
 	"syscall"
 
 	"github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
 	"github.com/jairoprogramador/vex/internal/infrastructure/factories"
 	"github.com/spf13/cobra"
 )
 
 var (
-	modeFlag string
-	noFollow bool
-	noCheck  bool
-	version  string
+	noCheck bool
+	version string
 )
 
 var vexCmd = &cobra.Command{
@@ -41,6 +37,10 @@ Palabras que verás en todos los comandos:
   intento      cada vez que ejecutas un step; queda en el historial, salga bien o mal
   despliegue   un intento que llegó hasta el final con éxito; es lo que se puede lanzar o recuperar
   lanzamiento  marcar un despliegue como el visible en su ambiente (solo, o a mano con vex release)
+
+Credenciales de nube: si el pipeline trae bootstrap/<nube>/, sus pasos de nube las reciben de vex. Sin sesión de
+vex (lo normal) son las de tu propia sesión de la nube: si no la tienes abierta, vex la abre. Con sesión de vex
+(vex login) son las que vex emite para el ambiente, que alguien conectó antes con vex bootstrap.
 
 Los comandos de "Consultar" y "Desplegar y lanzar" aceptan el id completo de un intento o despliegue, o sus
 últimos caracteres (mínimo 6). Sin id, usan el último intento de este proyecto.`,
@@ -80,8 +80,8 @@ de vex (por ejemplo, un paso llamado "release").`,
 }
 
 // newRunner construye quien ejecuta el paso; los tests lo reemplazan.
-var newRunner = func(mode config.ExecutionMode, follow, preflight bool) (application.Runner, error) {
-	return factories.NewServiceFactory().BuildRunner(mode, follow, preflight)
+var newRunner = func(preflight bool) (application.Runner, error) {
+	return factories.NewServiceFactory().BuildRunner(preflight)
 }
 
 // runStep ejecuta un paso del pipeline en un ambiente: args es [paso] o [paso, ambiente].
@@ -92,53 +92,24 @@ func runStep(cmd *cobra.Command, args []string) error {
 		environment = args[1]
 	}
 
-	mode, err := resolveMode(modeFlag)
+	runner, err := newRunner(!noCheck)
 	if err != nil {
 		return err
 	}
 
-	runner, err := newRunner(mode, !noFollow, !noCheck)
-	if err != nil {
-		return err
-	}
-
-	ctx := cmd.Context()
-	if mode == config.ModeLocal {
-		// Ctrl+C cancela el contexto: el ejecutor local le pide al motor que
-		// cancele en vez de morir con el contenedor a medias.
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-	}
+	// Ctrl+C cancela el contexto: el ejecutor le pide al motor que cancele en vez de morir con el contenedor a
+	// medias.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	err = runner.Run(ctx, step, environment)
-	if err != nil && mode == config.ModeLocal {
+	if err != nil {
 		reportLocalError(cmd, err)
 	}
 	return err
 }
 
 const noCheckUsage = "No comprobar antes de ejecutar que el paso está listo (ambiente, paso y variables). Ahorra unos 250 ms, pero un error de tecleo deja un intento fallido en el historial."
-
-func resolveMode(flagVal string) (config.ExecutionMode, error) {
-	if flagVal != "" {
-		m := config.ExecutionMode(flagVal)
-		if !m.IsValid() {
-			return config.ModeUnset, fmt.Errorf(
-				"--mode %q inválido: debe ser %q o %q", flagVal, config.ModeRemote, config.ModeLocal)
-		}
-		return m, nil
-	}
-	projectPath, err := os.Getwd()
-	if err != nil {
-		return config.ModeUnset, fmt.Errorf("resolve project path: %w", err)
-	}
-	effective, err := config.LoadEffective(projectPath)
-	if err != nil {
-		return config.ModeUnset, fmt.Errorf("load config: %w", err)
-	}
-	return effective.Mode, nil
-}
 
 func Execute(versionMain string) {
 	version = versionMain
@@ -150,24 +121,13 @@ func Execute(versionMain string) {
 }
 
 func init() {
-	vexCmd.Flags().StringVar(&modeFlag, "mode", "",
-		`Modo de ejecución: "local" (default) o "remote".
-Si no se especifica, se lee de vexconfig.yaml (proyecto),
-~/.vex/config (usuario) o la ruta de sistema (global),
-en ese orden de prioridad. Ver 'vex config --help'.`)
-	vexCmd.Flags().BoolVar(&noFollow, "no-follow", false, "Solo modo remoto: no seguir el log en vivo; termina en cuanto la ejecución queda en cola.")
 	vexCmd.Flags().BoolVar(&noCheck, "no-check", false, noCheckUsage)
 	runCmd.Flags().BoolVar(&noCheck, "no-check", false, noCheckUsage)
-	runCmd.Flags().StringVar(&modeFlag, "mode", "", vexCmd.Flags().Lookup("mode").Usage)
-	runCmd.Flags().BoolVar(&noFollow, "no-follow", false, vexCmd.Flags().Lookup("no-follow").Usage)
 	vexCmd.SetVersionTemplate(`{{.Version}}`)
 
 	vexCmd.AddCommand(runCmd)
 	vexCmd.AddCommand(initCmd)
-	vexCmd.AddCommand(archCmd)
 	vexCmd.AddCommand(versionCmd)
 	vexCmd.AddCommand(cancelCmd)
-	vexCmd.AddCommand(configCmd)
-	vexCmd.AddCommand(modeCmd)
 	vexCmd.SilenceUsage = true
 }

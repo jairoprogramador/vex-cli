@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
 	"github.com/jairoprogramador/vex/internal/infrastructure/console"
 )
 
@@ -62,10 +61,6 @@ func (f *fakeConfirmer) Confirm(question string) (bool, error) {
 
 func run(t *testing.T, c *cobra.Command, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	queryModeBefore := queryMode
-	queryMode = func() (config.ExecutionMode, error) { return config.ModeLocal, nil }
-	t.Cleanup(func() { queryMode = queryModeBefore })
-
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errOut)

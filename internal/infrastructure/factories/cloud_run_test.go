@@ -24,7 +24,7 @@ import (
 	"github.com/jairoprogramador/vex/internal/infrastructure/portalclient"
 )
 
-// Un `vex run` con cloud.credentials: portal de punta a punta, con las piezas reales (lector del bootstrap,
+// Un `vex run` con un pipeline que trae bootstrap de nube, de punta a punta, con las piezas reales (lector del bootstrap,
 // registro de adaptadores, sesión y archivo del token en disco, ejecutor) y falsos solo en los bordes: el
 // portal, git y el motor. El motor falso mira el disco en cada evento, como lo vería un comando del paso.
 
@@ -165,7 +165,7 @@ func newE2E(t *testing.T, events ...app.EngineEvent) *e2e {
 		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
 		require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
 	}
-	accepted, err := bootstrap.Reader{}.Read(pipeline, "")
+	accepted, err := bootstrap.Reader{}.Read(pipeline)
 	require.NoError(t, err)
 
 	const sub = "22222222-2222-4222-8222-222222222222"
@@ -193,9 +193,6 @@ func newE2E(t *testing.T, events ...app.EngineEvent) *e2e {
 	require.NoError(t, err)
 	project, err := aggregates.NewProject(id, data, pipe, proVos.NewRuntime(proVos.WithImage(image)))
 	require.NoError(t, err)
-	cloud, err := proVos.NewCloud("", proVos.CredentialsPortal)
-	require.NoError(t, err)
-	project.SetCloud(cloud)
 
 	presenter := &e2ePresenter{}
 	projects := &e2eProjects{project: project}
@@ -208,7 +205,7 @@ func newE2E(t *testing.T, events ...app.EngineEvent) *e2e {
 			SpaceDir: filepath.Join(base, "cache", "espacio"), MaterialDir: filepath.Join(base, "cache", "material"),
 		})
 	executor := app.NewLocalExecutorService(workspace, engine, presenter,
-		app.WithPortalCredentials(cloudsession.NewCredentials(portal, portal, adapters, credBase, presenter.Warn)),
+		app.WithCloudCredentials(cloudsession.NewCredentials(portal, portal, adapters, credBase, presenter.Warn)),
 		app.WithCloudPreparer(app.NewCloudPreparer(e2eLogin{}, portal, projects, portal, bootstrap.Reader{}, adapters, nil, presenter)))
 	return &e2e{executor: executor, engine: engine, portal: portal, presenter: presenter, credBase: credBase}
 }

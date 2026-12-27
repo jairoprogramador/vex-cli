@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jairoprogramador/vex/internal/application"
-	"github.com/jairoprogramador/vex/internal/config"
 )
 
 type fakePipeline struct {
@@ -34,12 +33,11 @@ func (f *fakePipeline) Check(_ context.Context, step, environment string) error 
 	return f.checkErr
 }
 
-func runPipelineCommand(t *testing.T, c *cobra.Command, fake *fakePipeline, mode config.ExecutionMode, args ...string) (stdout, stderr string, err error) {
+func runPipelineCommand(t *testing.T, c *cobra.Command, fake *fakePipeline, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	previousBuild, previousMode := newPipelineInspector, queryMode
+	previousBuild := newPipelineInspector
 	newPipelineInspector = func() (pipelineInspector, error) { return fake, nil }
-	queryMode = func() (config.ExecutionMode, error) { return mode, nil }
-	t.Cleanup(func() { newPipelineInspector, queryMode = previousBuild, previousMode })
+	t.Cleanup(func() { newPipelineInspector = previousBuild })
 
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
@@ -57,7 +55,7 @@ func TestEnvs_ListaLosAmbientesConSuProteccion(t *testing.T) {
 		{Value: "sand", Name: "sandbox"}, {Value: "prod", Name: "production", Protected: true},
 	}}
 
-	stdout, _, err := runPipelineCommand(t, envsCmd, fake, config.ModeLocal)
+	stdout, _, err := runPipelineCommand(t, envsCmd, fake)
 
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "sand")
@@ -67,7 +65,7 @@ func TestEnvs_ListaLosAmbientesConSuProteccion(t *testing.T) {
 func TestSteps_AvisaDeLosPasosQueChocanConUnComando(t *testing.T) {
 	fake := &fakePipeline{steps: []application.PipelineStep{{Name: "test", Order: 1}, {Name: "log", Order: 2}}}
 
-	stdout, _, err := runPipelineCommand(t, stepsCmd, fake, config.ModeLocal)
+	stdout, _, err := runPipelineCommand(t, stepsCmd, fake)
 
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "El paso «log» se llama igual que un comando de vex")
@@ -78,7 +76,7 @@ func TestSteps_AvisaDeLosPasosQueChocanConUnComando(t *testing.T) {
 func TestCheck_TodoEnOrden(t *testing.T) {
 	fake := &fakePipeline{}
 
-	stdout, stderr, err := runPipelineCommand(t, checkCmd, fake, config.ModeLocal, "deploy", "sand")
+	stdout, stderr, err := runPipelineCommand(t, checkCmd, fake, "deploy", "sand")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"deploy:sand"}, fake.checked)
@@ -90,7 +88,7 @@ func TestCheck_TodoEnOrden(t *testing.T) {
 func TestCheck_UnPasoConElNombreDeUnComandoAvisa(t *testing.T) {
 	fake := &fakePipeline{}
 
-	_, stderr, err := runPipelineCommand(t, checkCmd, fake, config.ModeLocal, "log", "sand")
+	_, stderr, err := runPipelineCommand(t, checkCmd, fake, "log", "sand")
 
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "vex run log <ambiente>")
@@ -102,7 +100,7 @@ func TestCheck_SiFallaDiceQueFaltaYTerminaConError(t *testing.T) {
 		Missing: []application.MissingVariables{{Step: "deploy", Variables: []string{"db_url"}}},
 	}}
 
-	stdout, stderr, err := runPipelineCommand(t, checkCmd, fake, config.ModeLocal, "deploy", "sand")
+	stdout, stderr, err := runPipelineCommand(t, checkCmd, fake, "deploy", "sand")
 
 	require.Error(t, err, "el código de salida es 1")
 	assert.Empty(t, stdout, "no se anuncia éxito")
@@ -114,7 +112,7 @@ func TestCheck_UnAmbienteMalTecleadoSugiere(t *testing.T) {
 	fake := &fakePipeline{checkErr: &application.UnknownEnvironmentError{
 		Name: "sandd", Known: []string{"sand", "prod"}, Suggestion: "sand"}}
 
-	_, stderr, err := runPipelineCommand(t, checkCmd, fake, config.ModeLocal, "deploy", "sandd")
+	_, stderr, err := runPipelineCommand(t, checkCmd, fake, "deploy", "sandd")
 
 	require.Error(t, err)
 	assert.Contains(t, stderr, "¿Quisiste decir «sand»?")
@@ -128,14 +126,6 @@ func TestCheck_ExigeElPasoYElAmbiente(t *testing.T) {
 		assert.Contains(t, err.Error(), "vex check <step> <environment>")
 	}
 	assert.NoError(t, checkCmd.Args(checkCmd, []string{"deploy", "sand"}))
-}
-
-func TestComandosDelPipeline_EnModoRemotoExplicanQueHacer(t *testing.T) {
-	for _, c := range []*cobra.Command{envsCmd, stepsCmd} {
-		_, _, err := runPipelineCommand(t, c, &fakePipeline{}, config.ModeRemote)
-
-		assert.ErrorIs(t, err, errQueryNeedsLocalMode, c.Name())
-	}
 }
 
 func TestNoCheck_EstaEnLasDosFormasDeEjecutar(t *testing.T) {
@@ -174,14 +164,14 @@ func (r *recordingRunner) Run(_ context.Context, step, environment string) error
 // buildWith ejecuta runStep con un constructor falso y devuelve con qué parámetros se construyó el ejecutor.
 func buildWith(t *testing.T, c *cobra.Command, args []string, noCheckFlag bool) (gotPreflight bool, runner *recordingRunner) {
 	t.Helper()
-	previousBuild, previousMode, previousNoCheck := newRunner, modeFlag, noCheck
+	previousBuild, previousNoCheck := newRunner, noCheck
 	runner = &recordingRunner{}
-	newRunner = func(_ config.ExecutionMode, _, preflight bool) (application.Runner, error) {
+	newRunner = func(preflight bool) (application.Runner, error) {
 		gotPreflight = preflight
 		return runner, nil
 	}
-	modeFlag, noCheck = string(config.ModeLocal), noCheckFlag
-	t.Cleanup(func() { newRunner, modeFlag, noCheck = previousBuild, previousMode, previousNoCheck })
+	noCheck = noCheckFlag
+	t.Cleanup(func() { newRunner, noCheck = previousBuild, previousNoCheck })
 
 	c.SetContext(context.Background())
 	require.NoError(t, runStep(c, args))

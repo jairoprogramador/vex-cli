@@ -1,6 +1,14 @@
 # Seguridad
 
-Este documento dice qué protege `vex` cuando usa las credenciales del portal (`cloud.credentials: portal`), qué no protege y qué riesgo acepta quien lo usa. Va junto a [Configuración](configuracion.md) y al [Contrato para autores de plantillas](contrato-plantillas.md).
+Este documento dice qué protege `vex` cuando usa las credenciales del portal (pipelines que traen `bootstrap/<nube>/`), qué no protege y qué riesgo acepta quien lo usa. Va junto a [Configuración](configuracion.md) y al [Contrato para autores de plantillas](contrato-plantillas.md).
+
+## Dos caminos
+
+Este documento describe sobre todo el camino **con sesión de vex**, en el que `vex` emite la identidad de cada paso. **Sin sesión de vex** la identidad es la de tu propia sesión de la nube y casi nada de lo que sigue aplica: no hay portal, ni token de vex, ni confianza `vex-oidc`. En ese camino:
+
+- Tu sesión de la nube no entra en el contenedor. Para Azure, el contenedor pide cada token a un servicio que `vex` atiende en tu equipo durante el intento; lleva un secreto por intento, solo responde en los pasos de `cloud_steps` y solo para los servicios de Azure que usa un despliegue.
+- El token que recibe un paso es **tuyo**: el código del pipeline y la imagen de runtime pueden hacer con él todo lo que tú puedas hacer en esa suscripción mientras dure (alrededor de una hora o más; no se puede acortar ni revocar). Por eso la imagen se verifica igual que en el otro camino y el pipeline conviene fijarlo a un commit.
+- Quién puede desplegar lo decide quien administra la nube, persona por persona. `vex` no lo decide ni lo audita; queda el registro de actividad de la nube.
 
 ## Modelo
 
@@ -74,7 +82,7 @@ Reconectar tampoco es instantáneo en el otro sentido: al aplicar, `vex-oidc` pa
 
 ## La imagen de runtime
 
-Con `cloud.credentials: portal`, antes de crear ningún contenedor y de abrir la sesión de nube:
+Cuando el pipeline trae bootstrap de nube, antes de crear ningún contenedor y de abrir la sesión de nube:
 
 - Una imagen de registro (`repo:tag`, `repo:tag@sha256:…`, `repo@sha256:…`) tiene que estar firmada con Sigstore por el workflow `docker-publish.yml` de **su** repositorio —la imagen `…/vex-runtime-x` la firma `jairoprogramador/vex-runtime-x`, no otro runtime—, ejecutado desde un tag de versión. Sin firma, con otra identidad o si no se puede consultar el registro: no se ejecuta. No hay opción para saltarlo.
 - Los nombres de GitHub se pueden volver a registrar; los ids numéricos, no. El binario publicado lleva el id de la cuenta y el del repositorio del catálogo (y, opcionalmente, los de los repositorios de runtime) y exige que el certificado de la firma los traiga. Un binario de release sin esos ids no verifica nada: falla cerrado y lo dice.
@@ -82,7 +90,7 @@ Con `cloud.credentials: portal`, antes de crear ningún contenedor y de abrir la
 - Si fijaste `tag@digest` y el tag ya apunta a otro digest, se rechaza: un tag de versión que cambia es señal de ataque.
 - Una imagen que se construye desde un Dockerfile tuyo no se puede verificar: se acepta con un aviso. Es tu código.
 
-Con `credentials: env` o sin bloque `cloud` no se verifica nada: los secretos son tuyos y `vex` no entrega ninguno.
+Si el pipeline no trae bootstrap de nube no se verifica nada: los secretos son tuyos y `vex` no entrega ninguno.
 
 ## Qué se guarda en tu equipo
 
@@ -104,10 +112,10 @@ La sesión de `az` es de la CLI de Azure, no de `vex`: `vex` la usa (sin shell, 
 - **Un segundo bootstrap sobre recursos que ya existen resalta más.** Un rol solo se considera «conocido» si su ámbito lo crea esta misma vista previa y su identidad es del bootstrap. Si reintentas tras un fallo a medias, o la plantilla añade un rol sobre un grupo que ya existía, sale resaltado y pide confirmación escrita.
 - **La copia del catálogo caduca.** Sin red, la copia verificada se usa hasta 7 días. Si a la copia le falta su marca de fecha (`pipelines.json.meta`), `vex` se detiene en vez de tratarla como la primera descarga.
 - **Un motor antiguo ignora el directorio efímero.** Una imagen con un `vexd` anterior no crea ni borra `/tmp/vex-step-tmp`, no avisa, y `vex` no lo detecta: la sesión de `az` dura entonces lo que dure el contenedor del intento. Usa una imagen de runtime actual.
-- **La verificación de firmas necesita red** la primera vez (raíz de confianza de Sigstore) y cada vez que consulta el registro de la imagen. Sin red, un proyecto con `credentials: portal` y una imagen de registro no se ejecuta.
+- **La verificación de firmas necesita red** la primera vez (raíz de confianza de Sigstore) y cada vez que consulta el registro de la imagen. Sin red, un proyecto cuyo pipeline trae bootstrap de nube y una imagen de registro no se ejecuta.
 - **Las plantillas de `vex` dependen del catálogo vigente.** Una plantilla de `vex` en un commit que el catálogo ya no publica se trata como plantilla sin firma (con aviso), no se bloquea.
 - **El portal ve** qué proyecto, ambiente y commit ejecutas y cuándo pides un token. No ve tu código ni la salida de tus comandos en la ejecución local.
-- **`VEX_STORE_TEMPLATE`** apunta `vex init` a un catálogo sin firma. Avisa siempre, pero quien controle tu entorno puede definirla; revisa el `vexconfig.yaml` que resulte.
+- **`VEX_STORE_TEMPLATE`** apunta `vex` a un catálogo sin firma. Avisa siempre, pero quien controle tu entorno puede definirla; revisa el `vexconfig.yaml` que resulte.
 - **La ejecución remota** (en la infraestructura del portal) no verifica todavía la firma de la imagen ni conserva el digest.
 
 ## Reportar un problema de seguridad

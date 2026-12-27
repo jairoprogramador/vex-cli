@@ -12,7 +12,6 @@ type Project struct {
 	data     proVos.ProjectData
 	pipeline comVos.Pipeline
 	runtime  proVos.Runtime
-	cloud    proVos.Cloud
 }
 
 func NewProject(
@@ -68,15 +67,6 @@ func (p *Project) SetPipeline(pipeline comVos.Pipeline) {
 
 func (p *Project) SetRuntime(runtime proVos.Runtime) {
 	p.runtime = runtime
-}
-
-// Cloud dice de dónde salen las credenciales de nube; es el valor cero si vexconfig.yaml no trae el bloque cloud.
-func (p *Project) Cloud() proVos.Cloud {
-	return p.cloud
-}
-
-func (p *Project) SetCloud(cloud proVos.Cloud) {
-	p.cloud = cloud
 }
 
 func (p *Project) SetData(data proVos.ProjectData) {

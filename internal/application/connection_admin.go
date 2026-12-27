@@ -52,20 +52,18 @@ func ProjectSlug(name, projectID string) string {
 	return base + "-" + id
 }
 
-// maxOperationName es lo más largo que la nube admite para el nombre de la operación.
-const maxOperationName = 64
-
 // BootstrapOperationName es el nombre con el que el bootstrap de un ambiente queda registrado en la nube:
 // vex-bootstrap-<slug>-<ambiente>. Si no cabe, el ambiente se recorta y se le añade un sufijo corto de su hash:
 // el nombre sigue siendo el mismo para el mismo ambiente y distinto para dos ambientes que compartan el comienzo.
-func BootstrapOperationName(slug, environment string) string {
+// limit es lo más largo que admite la nube (BootstrapProvider.OperationNameLimit).
+func BootstrapOperationName(slug, environment string, limit int) string {
 	prefix := "vex-bootstrap-" + slug + "-"
-	if len(prefix)+len(environment) <= maxOperationName {
+	if len(prefix)+len(environment) <= limit {
 		return prefix + environment
 	}
 	sum := sha256.Sum256([]byte(environment))
 	suffix := "-" + hex.EncodeToString(sum[:])[:6]
-	room := max(maxOperationName-len(prefix)-len(suffix), 0)
+	room := max(limit-len(prefix)-len(suffix), 0)
 	return prefix + strings.TrimRight(environment[:min(room, len(environment))], "-") + suffix
 }
 

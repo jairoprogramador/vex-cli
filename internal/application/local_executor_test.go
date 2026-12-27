@@ -92,7 +92,6 @@ type projectParts struct {
 	volumes []proVos.Volume
 	envs    []proVos.EnvVar
 	args    []proVos.Argument
-	cloud   proVos.Cloud
 }
 
 func withImage(spec string) projectOption { return func(p *projectParts) { p.image = spec } }
@@ -111,12 +110,6 @@ func withRuntimeArg(t *testing.T, name, value string) projectOption {
 	arg, err := proVos.NewArgument(name, value)
 	require.NoError(t, err)
 	return func(p *projectParts) { p.args = append(p.args, arg) }
-}
-
-func withCloud(t *testing.T, provider, credentials string) projectOption {
-	cloud, err := proVos.NewCloud(provider, credentials)
-	require.NoError(t, err)
-	return func(p *projectParts) { p.cloud = cloud }
 }
 
 func newProject(t *testing.T, opts ...projectOption) *aggregates.Project {
@@ -139,7 +132,6 @@ func newProject(t *testing.T, opts ...projectOption) *aggregates.Project {
 		proVos.WithImage(image), proVos.WithVolumes(parts.volumes), proVos.WithEnv(parts.envs), proVos.WithArgs(parts.args))
 	project, err := aggregates.NewProject(id, data, pipeline, runtime)
 	require.NoError(t, err)
-	project.SetCloud(parts.cloud)
 	return project
 }
 
@@ -172,6 +164,17 @@ func newHarness(t *testing.T, project *aggregates.Project) *harness {
 		NewWorkspace(&stubProjectRepo{loaded: project, existsBool: project != nil}, h.sources, h.images, h.presenter, h.config),
 		h.engine, h.presenter, WithImageVerifier(&fakeImageVerifier{}))
 	h.executor.now = fixedNow
+	return h
+}
+
+// pipelineBootstrap es lo que ve el ejecutor cuando el pipeline trae bootstrap/<nube>/.
+func pipelineBootstrap() *fakeBootstraps {
+	return &fakeBootstraps{bootstrap: PipelineBootstrap{Cloud: "nube"}}
+}
+
+// withPipelineBootstrap hace que el pipeline del intento traiga bootstrap de nube: sus pasos piden credenciales.
+func (h *harness) withPipelineBootstrap() *harness {
+	h.executor.bootstraps = pipelineBootstrap()
 	return h
 }
 
@@ -511,39 +514,41 @@ func TestLocalExecutor_UnFalloAlGuardarLaMemoriaNoAfectaALaEjecucion(t *testing.
 	assert.NotEmpty(t, recorder.saved, "lo intentó")
 }
 
-func TestLocalExecutor_PortalConVariableReservadaSeDetieneSinClonar(t *testing.T) {
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal), withEnv(t, "VEX_CLOUD_X", "y")))
+func TestLocalExecutor_VariableReservadaConBootstrapSeDetieneTrasMirarElPipeline(t *testing.T) {
+	h := newHarness(t, newProject(t, withEnv(t, "VEX_CLOUD_X", "y"))).withPipelineBootstrap()
 
 	err := h.executor.Run(context.Background(), "test", "sand")
 
 	require.ErrorIs(t, err, ErrCloudConfig)
 	assert.ErrorContains(t, err, "VEX_CLOUD_X")
-	assert.Empty(t, h.sources.calls, "no clona nada")
+	assert.Equal(t, []string{"https://github.com/local/pipe.git@main"}, h.sources.calls, "solo mira el pipeline")
 	assert.Zero(t, h.engine.attempts)
 }
 
-func TestLocalExecutor_CredencialesEnvAdmitenVariablesReservadas(t *testing.T) {
-	h := newHarness(t, newProject(t, withCloud(t, "azure", proVos.CredentialsEnv), withEnv(t, "VEX_CLOUD_X", "y")))
+// Si el pipeline no trae bootstrap, las variables son del usuario: vex no reserva nada.
+func TestLocalExecutor_SinBootstrapLasVariablesSonDelUsuario(t *testing.T) {
+	h := newHarness(t, newProject(t, withEnv(t, "VEX_CLOUD_X", "y")))
+	h.executor.bootstraps = &fakeBootstraps{noBootstrap: true}
 
 	require.NoError(t, h.executor.Run(context.Background(), "test", "sand"))
 }
 
 func newPortalHarness(t *testing.T, opts ...projectOption) (*harness, *fakeCredentials) {
 	t.Helper()
-	h := newHarness(t, newProject(t, append(opts, withCloud(t, "", proVos.CredentialsPortal))...))
+	h := newHarness(t, newProject(t, opts...)).withPipelineBootstrap()
 	credentials := newFakeCredentials()
-	WithPortalCredentials(credentials)(h.executor)
+	WithCloudCredentials(credentials)(h.executor)
 	return h, credentials
 }
 
 func TestLocalExecutor_SinPortalLaSesionNoCambiaNada(t *testing.T) {
 	h := newHarness(t, newProject(t))
 	credentials := newFakeCredentials()
-	WithPortalCredentials(credentials)(h.executor)
+	WithCloudCredentials(credentials)(h.executor)
 
 	require.NoError(t, h.executor.Run(context.Background(), "test", "sand"))
 
-	assert.Empty(t, credentials.requests, "sin cloud.credentials: portal no se toca el portal")
+	assert.Empty(t, credentials.requests, "sin bootstrap en el pipeline no se toca el portal")
 	assert.Nil(t, h.engine.request.Secrets)
 	assert.Len(t, h.engine.spec.Mounts, 5)
 }
@@ -635,13 +640,13 @@ func TestLocalExecutor_SiNoSePuedeAbrirLaSesionNoHayIntento(t *testing.T) {
 	assert.Zero(t, credentials.session.closes, "no hay sesión que cerrar")
 }
 
-func TestLocalExecutor_PortalSinFuenteDeCredencialesSeDetieneSinClonar(t *testing.T) {
-	h := newHarness(t, newProject(t, withCloud(t, "", proVos.CredentialsPortal)))
+func TestLocalExecutor_PortalSinFuenteDeCredencialesSeDetieneTrasMirarElPipeline(t *testing.T) {
+	h := newHarness(t, newProject(t)).withPipelineBootstrap()
 
 	err := h.executor.Run(context.Background(), "test", "sand")
 
-	require.ErrorIs(t, err, ErrPortalCredentialsUnavailable)
-	assert.Empty(t, h.sources.calls)
+	require.ErrorIs(t, err, ErrCloudCredentialsUnavailable)
+	assert.Equal(t, []string{"https://github.com/local/pipe.git@main"}, h.sources.calls, "solo mira el pipeline")
 	assert.Zero(t, h.engine.attempts)
 }
 
